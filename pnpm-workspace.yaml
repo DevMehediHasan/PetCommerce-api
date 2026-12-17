@@ -1,0 +1,6 @@
+# Dependencies allowed to run install scripts (pnpm blocks them by default).
+allowBuilds:
+  '@prisma/engines': true
+  prisma: true
+  '@swc/core': true
+  '@scarf/scarf': false

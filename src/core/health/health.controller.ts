@@ -1,0 +1,56 @@
+import { Controller, Get } from '@nestjs/common';
+import type { Redis } from 'ioredis';
+
+import { AppException } from '../errors/app-exception.js';
+import { ErrorCode } from '../errors/error-codes.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { SkipGlobalRateLimit } from '../rate-limit/rate-limit.decorator.js';
+import { InjectRedis } from '../redis/redis.module.js';
+
+type CheckStatus = 'up' | 'down';
+
+const CHECK_TIMEOUT_MS = 2_000;
+
+function withTimeout<T>(promise: Promise<T>): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('timeout')), CHECK_TIMEOUT_MS).unref(),
+    ),
+  ]);
+}
+
+@SkipGlobalRateLimit()
+@Controller('health')
+export class HealthController {
+  constructor(
+    private readonly prisma: PrismaService,
+    @InjectRedis() private readonly redis: Redis,
+  ) {}
+
+  /** Liveness: the process is up (no dependencies checked). */
+  @Get()
+  live(): { status: 'ok' } {
+    return { status: 'ok' };
+  }
+
+  /** Readiness: database and Redis reachable. 503 SERVICE_UNAVAILABLE otherwise. */
+  @Get('ready')
+  async ready(): Promise<{ status: 'ok'; checks: Record<string, CheckStatus> }> {
+    const [database, redis] = await Promise.all([
+      withTimeout(this.prisma.$queryRaw`SELECT 1`).then(
+        () => 'up' as const,
+        () => 'down' as const,
+      ),
+      withTimeout(this.redis.ping()).then(
+        () => 'up' as const,
+        () => 'down' as const,
+      ),
+    ]);
+    const checks = { database, redis };
+    if (database === 'down' || redis === 'down') {
+      throw new AppException(503, ErrorCode.SERVICE_UNAVAILABLE, 'Service not ready.', { checks });
+    }
+    return { status: 'ok', checks };
+  }
+}

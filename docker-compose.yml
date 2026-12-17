@@ -1,0 +1,57 @@
+# Development services. The API itself runs on the host: `pnpm dev`.
+# Ports bind to 127.0.0.1 only. Postgres uses host port 5433 so it never clashes with a
+# locally installed PostgreSQL on 5432.
+name: petcommerce
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: petshop
+      POSTGRES_PASSWORD: petshop
+      POSTGRES_DB: petshop
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/docker.
+      - postgres-data:/var/lib/postgresql
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U petshop -d petshop']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8.6-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # S3-compatible object storage for uploads (production: Cloudflare R2).
+  # The minio/minio image is no longer published on Docker Hub, so this uses RustFS
+  # (S3-compatible, Apache-2.0). The app only speaks the S3 API, so any S3 server works.
+  storage:
+    image: rustfs/rustfs:1.0.7
+    command: ['/data']
+    environment:
+      RUSTFS_ACCESS_KEY: petshop-dev
+      RUSTFS_SECRET_KEY: petshop-dev-secret
+      RUSTFS_CONSOLE_ENABLE: 'true'
+    ports:
+      - '127.0.0.1:9000:9000' # S3 API
+      - '127.0.0.1:9001:9001' # web console
+    volumes:
+      - storage-data:/data
+
+volumes:
+  postgres-data:
+  redis-data:
+  storage-data:

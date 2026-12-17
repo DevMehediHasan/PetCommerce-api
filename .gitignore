@@ -1,0 +1,25 @@
+# Local agent config (never committed)
+.claude/
+CLAUDE.md
+AGENTS.md
+
+# Env files (only the documented example is committed)
+.env*
+!.env.example
+
+# Dependencies / build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Logs / OS / editor
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Generated Prisma client (pnpm install / prisma generate)
+src/generated/

@@ -1,0 +1,17 @@
+// Database schema. Change it ONLY through migrations (`pnpm prisma:migrate`).
+// Things Prisma can't express (tsvector, CHECK, partial unique indexes, pg_trgm) are added to the
+// generated migration SQL with `prisma migrate dev --create-only`.
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "esm"
+  importFileExtension    = "js"
+  runtime                = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Models are added in phase B1.
