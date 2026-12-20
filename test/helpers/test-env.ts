@@ -2,10 +2,23 @@ import { type Env, loadEnv } from '../../src/core/config/env.js';
 
 export const TEST_ORIGIN = 'http://localhost:3000';
 
-// Defaults match docker-compose.yml (Postgres on host port 5433, never the native 5432).
-export const TEST_DATABASE_URL =
-  process.env.DATABASE_URL_TEST ?? 'postgresql://petshop:petshop@127.0.0.1:5433/petshop_test';
-export const TEST_REDIS_URL = process.env.REDIS_URL_TEST ?? 'redis://127.0.0.1:6379/15';
+/**
+ * E2E connection settings come from the environment only (vitest.e2e.config.ts loads .env):
+ * no hardcoded credentials in the repo. Missing → a clear error before any suite runs.
+ */
+function requiredTestEnv(name: 'DATABASE_URL_TEST' | 'REDIS_URL_TEST'): string {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new Error(
+      `${name} is not set. Add it to .env (see .env.example), e.g. the docker compose ` +
+        `Postgres on 127.0.0.1:5433 (database name ending in "_test") / Redis on 127.0.0.1:6379.`,
+    );
+  }
+  return value;
+}
+
+export const TEST_DATABASE_URL = requiredTestEnv('DATABASE_URL_TEST');
+export const TEST_REDIS_URL = requiredTestEnv('REDIS_URL_TEST');
 
 /** Test configuration; override per suite (e.g. unreachable services for failure paths). */
 export function testEnv(overrides: Record<string, string> = {}): Env {

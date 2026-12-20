@@ -29,13 +29,28 @@ pnpm dev                      # http://localhost:4000/api/v1
 Local `.env` for the compose services:
 
 ```dotenv
-DATABASE_URL=postgresql://petshop:petshop@127.0.0.1:5433/petshop
+# docker compose services (pick your own values; compose refuses to start without them)
+POSTGRES_USER=<user>
+POSTGRES_PASSWORD=<password>
+POSTGRES_DB=petshop
+STORAGE_ACCESS_KEY=<access-key>
+STORAGE_SECRET_KEY=<secret-key>
+
+# the API — DATABASE_URL user/password = POSTGRES_USER / POSTGRES_PASSWORD
+DATABASE_URL=postgresql://<user>:<password>@127.0.0.1:5433/petshop
 REDIS_URL=redis://127.0.0.1:6379/0
 FRONTEND_ORIGIN=http://localhost:3000
 COOKIE_SECURE=true
-DATABASE_URL_TEST=postgresql://petshop:petshop@127.0.0.1:5433/petshop_test
+HASH_PEPPER=<random, ≥ 32 chars>
+
+# e2e tests (required; database name must end in _test)
+DATABASE_URL_TEST=postgresql://<user>:<password>@127.0.0.1:5433/petshop_test
 REDIS_URL_TEST=redis://127.0.0.1:6379/15
 ```
+
+The `DATABASE_URL` password is the `POSTGRES_PASSWORD` from the same file. Postgres stores the
+credentials when the volume is first created: changing them later needs `docker compose down -v`
+(wipes the dev database; re-run migrations and seeds).
 
 ## Database
 
@@ -52,7 +67,7 @@ REDIS_URL_TEST=redis://127.0.0.1:6379/15
 - Demo logins (development only): customer `demo@petshop.test` / `demo12345` (phone
   `01712345678`); admins `admin@`, `manager@`, `orders@`, `editor@petshop.test` / `DemoAdmin#2026`.
 - Browse the data: `pnpm prisma:studio` (http://localhost:5555), or any Postgres client at
-  `127.0.0.1:5433`, user `petshop`, password `petshop`, database `petshop`.
+  `127.0.0.1:5433` with `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` from `.env`.
 
 ## Scripts
 
