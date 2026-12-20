@@ -1,7 +1,7 @@
 // Copied from the frontend repo (src/mocks/brands.ts) so the seed reproduces the mock shop exactly.
 // Keep in sync by hand when the frontend mocks change. Seed data only — never imported by src/.
 
-import type { Brand } from '../types/index.js';
+import type { Brand } from '../../../../src/contract/types/index.js';
 
 import { mockId, mockImage } from './utils.js';
 

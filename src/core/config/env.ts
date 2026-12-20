@@ -47,6 +47,13 @@ export const envSchema = z
 
     /** Pepper for hashing low-entropy secrets (OTP codes) and IPs. */
     HASH_PEPPER: secret(32),
+
+    /**
+     * Shared secret the Next.js server sends as X-Internal-Key on its server-side calls. With a
+     * trusted peer (TRUST_PROXY) it skips the per-IP rate limits, which would otherwise count
+     * every visitor's SSR request against the Next.js server's single IP.
+     */
+    INTERNAL_API_KEY: secret(32),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.COOKIE_SECURE) {

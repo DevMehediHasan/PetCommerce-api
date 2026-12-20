@@ -1,7 +1,7 @@
 // Copied from the frontend repo (src/mocks/reviews.ts) so the seed reproduces the mock shop exactly.
 // Keep in sync by hand when the frontend mocks change. Seed data only — never imported by src/.
 
-import type { ID, Review, ReviewStatus } from '../types/index.js';
+import type { ID, Review, ReviewStatus } from '../../../../src/contract/types/index.js';
 
 import { daysAgo, mockId, seededRandom } from './utils.js';
 

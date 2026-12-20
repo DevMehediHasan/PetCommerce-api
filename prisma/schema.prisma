@@ -471,6 +471,8 @@ model Attribute {
   name      String
   type      AttributeType
   unit      String?
+  /// Global display order: GET /attributes, product specs, attribute definitions.
+  position  Int           @default(0)
   createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -557,7 +559,7 @@ model Product {
   ratingCount           Int                      @default(0) @map("rating_count")
   /// + on delivered, − on returned.
   soldCount             Int                      @default(0) @map("sold_count")
-  /// to_tsvector('simple', name, brand, tags, short description); written with raw SQL.
+  /// to_tsvector('simple', name, brand, category + ancestor names, tags); written with raw SQL.
   searchVector          Unsupported("tsvector")? @map("search_vector")
 
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)

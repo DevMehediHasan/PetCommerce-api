@@ -7,6 +7,7 @@ const valid = {
   REDIS_URL: 'redis://localhost:6379',
   FRONTEND_ORIGIN: 'http://localhost:3000/',
   HASH_PEPPER: 'x'.repeat(32),
+  INTERNAL_API_KEY: 'k'.repeat(32),
 };
 
 describe('loadEnv', () => {

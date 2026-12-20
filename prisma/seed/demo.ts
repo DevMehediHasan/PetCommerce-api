@@ -26,7 +26,7 @@ import { DEMO_USER, demoOrders } from './data/mocks/orders.js';
 import { products, reviews } from './data/mocks/products.js';
 import { mockId } from './data/mocks/utils.js';
 import { siteConfig } from './data/site.js';
-import type { AttributeValue, Category } from './data/types/index.js';
+import type { AttributeValue, Category } from '../../src/contract/types/index.js';
 import { blocksToHtml } from './lib/content-html.js';
 import { createSeedClient, databaseUrl, runSeed } from './lib/client.js';
 import { assertLocalDatabase, assertNotProduction } from './lib/guard.js';
@@ -103,12 +103,14 @@ function attributeValueRows(
 
 async function seedCatalog(tx: Prisma.TransactionClient) {
   await tx.attribute.createMany({
-    data: attributes.map((a) => ({
+    data: attributes.map((a, position) => ({
       id: a.id,
       code: a.code,
       name: a.name,
       type: a.type,
       unit: a.unit,
+      // The mock's array order is the display order (GET /attributes, product specs).
+      position,
     })),
     skipDuplicates: true,
   });
@@ -392,16 +394,17 @@ async function seedMarketing(tx: Prisma.TransactionClient) {
     skipDuplicates: true,
   });
   await tx.faq.createMany({
-    data: faqCategories.flatMap((group) =>
-      group.items.map((item, position) => ({
+    // One running position across all groups: GET /faqs orders groups by their first item.
+    data: faqCategories
+      .flatMap((group) => group.items.map((item) => ({ group: group.title, item })))
+      .map(({ group, item }, position) => ({
         id: mockId(`faq:${item.id}`),
-        group: group.title,
+        group,
         question: item.question,
         // Keeps the frontend's inline markers (**bold**, [label](href)).
         answer: item.answer,
         position,
       })),
-    ),
     skipDuplicates: true,
   });
 }

@@ -7,7 +7,7 @@ import type {
   Product,
   ProductVariant,
   Review,
-} from '../types/index.js';
+} from '../../../../src/contract/types/index.js';
 
 import { attributeByCode, attributeIdOf, optionIdOf } from './attributes.js';
 import { brandIdOf } from './brands.js';

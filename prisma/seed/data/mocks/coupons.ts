@@ -1,7 +1,7 @@
 // Copied from the frontend repo (src/mocks/coupons.ts) so the seed reproduces the mock shop exactly.
 // Keep in sync by hand when the frontend mocks change. Seed data only — never imported by src/.
 
-import type { Coupon } from '../types/index.js';
+import type { Coupon } from '../../../../src/contract/types/index.js';
 
 import { daysAgo, mockId, tk } from './utils.js';
 

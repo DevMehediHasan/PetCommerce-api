@@ -7,6 +7,7 @@ import type { Env } from '../config/env.js';
 import { AppException } from '../errors/app-exception.js';
 import { ErrorCode } from '../errors/error-codes.js';
 import { clientIp } from '../http/client-ip.js';
+import { isTrustedInternalRequest } from '../security/internal-request.js';
 import {
   RATE_LIMIT_KEY,
   type RateLimitPolicy,
@@ -47,6 +48,8 @@ export class RateLimitGuard implements CanActivate {
     const http = context.switchToHttp();
     const request = http.getRequest<Request>();
     const response = http.getResponse<Response>();
+    // Next.js server-side calls share one IP: key + trusted peer skips the per-IP limits.
+    if (isTrustedInternalRequest(request, this.env.INTERNAL_API_KEY)) return true;
     const ip = clientIp(request, this.env.TRUST_CLOUDFLARE);
 
     for (const policy of policies) {

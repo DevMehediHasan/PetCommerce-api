@@ -5,7 +5,7 @@
  * Helpers for building deterministic mock data. Everything here is pure: the same input
  * always produces the same output, so server and client renders agree.
  */
-import type { ID, ImageAsset, ISODateString, Money } from '../types/index.js';
+import type { ID, ImageAsset, ISODateString, Money } from '../../../../src/contract/types/index.js';
 
 function fnv1a(input: string, seed: number): number {
   let hash = seed >>> 0;

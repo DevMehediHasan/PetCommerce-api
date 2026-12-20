@@ -8,7 +8,7 @@ type TrustFn = (address: string, hop: number) => boolean;
  * Whether the direct TCP peer is a trusted proxy, per Express's compiled "trust proxy" setting
  * (TRUST_PROXY). A header added by an untrusted peer is just client input.
  */
-function peerIsTrusted(request: Request): boolean {
+export function peerIsTrusted(request: Request): boolean {
   const peer = request.socket.remoteAddress;
   if (!peer) return false;
   const trust = request.app.get('trust proxy fn') as TrustFn | undefined;

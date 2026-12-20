@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 
 import { ConfigModule } from './core/config/config.module.js';
 import type { Env } from './core/config/env.js';
@@ -6,22 +7,40 @@ import { HealthModule } from './core/health/health.module.js';
 import { LoggerModule } from './core/logger/logger.module.js';
 import { PrismaModule } from './core/prisma/prisma.module.js';
 import { RedisModule } from './core/redis/redis.module.js';
+import { PublicCacheInterceptor } from './core/http/public-cache.js';
 import { SecurityModule } from './core/security/security.module.js';
+import { type Clock, ClockModule } from './core/time/clock.js';
+import { CatalogModule } from './modules/catalog/catalog.module.js';
+import { ContentModule } from './modules/content/content.module.js';
+import { LocationsModule } from './modules/locations/locations.module.js';
+import { ReviewsModule } from './modules/reviews/reviews.module.js';
+import { SettingsModule } from './modules/settings/settings.module.js';
+
+export interface AppOptions {
+  /** Tests pin "now" (e.g. to the frontend mock's anchor date). */
+  clock?: Clock;
+}
 
 @Module({})
 export class AppModule {
   /** Built from the validated env so tests can boot the app with their own configuration. */
-  static forRoot(env: Env): DynamicModule {
+  static forRoot(env: Env, options: AppOptions = {}): DynamicModule {
     return {
       module: AppModule,
+      providers: [{ provide: APP_INTERCEPTOR, useClass: PublicCacheInterceptor }],
       imports: [
         ConfigModule.forRoot(env),
+        ClockModule.forRoot(options.clock),
         LoggerModule,
         PrismaModule,
         RedisModule,
         SecurityModule,
         HealthModule,
-        // Feature modules (src/modules/*) are added phase by phase.
+        SettingsModule,
+        LocationsModule,
+        CatalogModule,
+        ReviewsModule,
+        ContentModule,
       ],
     };
   }

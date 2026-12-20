@@ -1,7 +1,11 @@
 // Copied from the frontend repo (src/mocks/attributes.ts) so the seed reproduces the mock shop exactly.
 // Keep in sync by hand when the frontend mocks change. Seed data only — never imported by src/.
 
-import type { Attribute, AttributeOption, AttributeType } from '../types/index.js';
+import type {
+  Attribute,
+  AttributeOption,
+  AttributeType,
+} from '../../../../src/contract/types/index.js';
 
 import { mockId } from './utils.js';
 

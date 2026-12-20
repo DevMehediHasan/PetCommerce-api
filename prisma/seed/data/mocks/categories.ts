@@ -1,7 +1,7 @@
 // Copied from the frontend repo (src/mocks/categories.ts) so the seed reproduces the mock shop exactly.
 // Keep in sync by hand when the frontend mocks change. Seed data only — never imported by src/.
 
-import type { Category, CategoryAttribute } from '../types/index.js';
+import type { Category, CategoryAttribute } from '../../../../src/contract/types/index.js';
 
 import { attributeIdOf } from './attributes.js';
 import { mockId, mockImage } from './utils.js';

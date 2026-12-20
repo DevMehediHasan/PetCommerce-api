@@ -20,6 +20,9 @@ function requiredTestEnv(name: 'DATABASE_URL_TEST' | 'REDIS_URL_TEST'): string {
 export const TEST_DATABASE_URL = requiredTestEnv('DATABASE_URL_TEST');
 export const TEST_REDIS_URL = requiredTestEnv('REDIS_URL_TEST');
 
+/** Fixed fake key for the e2e tests (the real one lives in .env). */
+export const TEST_INTERNAL_API_KEY = 'test-internal-key-test-internal-key-0001';
+
 /** Test configuration; override per suite (e.g. unreachable services for failure paths). */
 export function testEnv(overrides: Record<string, string> = {}): Env {
   return loadEnv({
@@ -29,6 +32,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     REDIS_URL: TEST_REDIS_URL,
     FRONTEND_ORIGIN: TEST_ORIGIN,
     HASH_PEPPER: 'test-pepper-test-pepper-test-pepper!!',
+    INTERNAL_API_KEY: TEST_INTERNAL_API_KEY,
     COOKIE_SECURE: 'false',
     ...overrides,
   });

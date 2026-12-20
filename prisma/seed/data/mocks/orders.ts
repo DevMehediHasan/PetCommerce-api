@@ -10,7 +10,7 @@ import type {
   OrderStatusEvent,
   PaymentMethod,
   PaymentStatus,
-} from '../types/index.js';
+} from '../../../../src/contract/types/index.js';
 
 import { siteConfig } from '../site.js';
 

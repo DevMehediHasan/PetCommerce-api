@@ -32,6 +32,7 @@ export const REDACT_PATHS = [
   'req.headers.authorization',
   'req.headers["x-csrf-token"]',
   'req.headers["x-revalidate-secret"]',
+  'req.headers["x-internal-key"]',
   'req.headers["cf-connecting-ip"]',
   'req.headers["x-forwarded-for"]',
   'req.headers["x-real-ip"]',

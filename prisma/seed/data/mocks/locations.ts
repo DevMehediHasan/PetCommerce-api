@@ -1,7 +1,12 @@
 // Copied from the frontend repo (src/mocks/locations.ts) so the seed reproduces the mock shop exactly.
 // Keep in sync by hand when the frontend mocks change. Seed data only — never imported by src/.
 
-import type { Area, District, Division, ShippingZone } from '../types/index.js';
+import type {
+  Area,
+  District,
+  Division,
+  ShippingZone,
+} from '../../../../src/contract/types/index.js';
 
 import { mockId } from './utils.js';
 

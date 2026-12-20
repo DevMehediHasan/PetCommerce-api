@@ -5,3 +5,6 @@ pnpm-lock.yaml
 src/generated
 prisma/migrations/**/*.sql
 CLAUDE.md
+# Verbatim copies of the frontend mock backend (contract test reference)
+test/contract/reference/catalog.ts
+test/contract/reference/blog.ts

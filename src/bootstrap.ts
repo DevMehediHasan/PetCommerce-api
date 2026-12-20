@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 
-import { AppModule } from './app.module.js';
+import { AppModule, type AppOptions } from './app.module.js';
 import type { Env } from './core/config/env.js';
 import { AllExceptionsFilter } from './core/errors/exception.filter.js';
 import { validationException } from './core/errors/validation.js';
@@ -22,9 +22,9 @@ export const HEALTH_PATHS = ['health', 'health/ready'] as const;
  */
 export async function createApp(
   env: Env,
-  options: { extraModules?: Array<Type | DynamicModule> } = {},
+  options: { extraModules?: Array<Type | DynamicModule> } & AppOptions = {},
 ): Promise<NestExpressApplication> {
-  const root = AppModule.forRoot(env);
+  const root = AppModule.forRoot(env, { clock: options.clock });
   // Tests may add modules (e.g. probe controllers); production never passes any.
   root.imports = [...(root.imports ?? []), ...(options.extraModules ?? [])];
   const app = await NestFactory.create<NestExpressApplication>(root, {
@@ -62,7 +62,13 @@ export async function createApp(
   // Health stays outside /api/v1: the reverse proxy forwards only /api/v1, so /health and
   // /health/ready are reachable on the app port only (Docker/orchestrator healthchecks).
   app.setGlobalPrefix(API_PREFIX, { exclude: [...HEALTH_PATHS] });
-  app.useGlobalPipes(new StandardSchemaValidationPipe({ exceptionFactory: validationException }));
+  app.useGlobalPipes(
+    new StandardSchemaValidationPipe({
+      // Handlers get the parsed value (coerced numbers, defaults, transforms), not the raw input.
+      transform: true,
+      exceptionFactory: validationException,
+    }),
+  );
   app.useGlobalFilters(new AllExceptionsFilter(env.NODE_ENV !== 'production'));
   app.enableShutdownHooks();
 

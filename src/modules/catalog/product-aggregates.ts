@@ -10,10 +10,12 @@ export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
  *   (from live variants: listing = cheapest in-stock variant, or cheapest overall when sold out;
  *   default = the is_default variant if in stock, else the first in-stock one, else null),
  * - rating_average (1 decimal, like the frontend mock) and rating_count (approved reviews),
- * - search_vector ('simple' config: Bangla + English text must not be stemmed).
+ * - search_vector ('simple' config: Bangla + English text must not be stemmed): product name,
+ *   brand name, the names of the category and its ancestors, tags — the same text the frontend
+ *   mock searches. A category rename/move must recompute the products of its whole subtree.
  *
  * Callers run it in the SAME transaction as the change: variant/stock writes (catalog CRUD,
- * order create/cancel/expiry/restock), review approve/reject, product name/brand/tags edits.
+ * order create/cancel/expiry/restock), review approve/reject, product name/brand/tags/category edits, brand and category renames.
  * sold_count is NOT recomputed (historic counts): orders add on delivered, subtract on returned.
  *
  * `productIds` omitted = every product (seed, repair).
@@ -60,8 +62,12 @@ export async function recomputeProductAggregates(
         setweight(to_tsvector('simple', p.name), 'A')
         || setweight(to_tsvector('simple',
              coalesce((SELECT b.name FROM brands b WHERE b.id = p.brand_id), '')), 'A')
+        || setweight(to_tsvector('simple',
+             coalesce((SELECT string_agg(a.name, ' ' ORDER BY a.path)
+                         FROM categories c
+                         JOIN categories a ON a.path = c.path OR starts_with(c.path, a.path || '/')
+                        WHERE c.id = p.category_id), '')), 'B')
         || setweight(to_tsvector('simple', array_to_string(p.tags, ' ')), 'B')
-        || setweight(to_tsvector('simple', p.short_description), 'C')
     FROM v
     JOIN r ON r.product_id = v.product_id
     LEFT JOIN product_variants lv ON lv.id = v.listing_variant_id

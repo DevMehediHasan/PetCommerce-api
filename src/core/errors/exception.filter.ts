@@ -93,6 +93,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const result = toErrorResult(error, this.exposeDebug);
     if (result.status >= 500) this.logger.error(error);
     if (response.headersSent) return;
+    // Errors are never cached, even on routes marked @PublicCache().
+    response.setHeader('Cache-Control', 'no-store');
     response.status(result.status).json(result.body);
   }
 }
