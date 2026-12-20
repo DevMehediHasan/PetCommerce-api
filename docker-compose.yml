@@ -50,6 +50,11 @@ services:
       - '127.0.0.1:9001:9001' # web console
     volumes:
       - storage-data:/data
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', '-o', '/dev/null', 'http://127.0.0.1:9000/health/ready']
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
 volumes:
   postgres-data:
