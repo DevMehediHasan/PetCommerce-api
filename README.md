@@ -21,20 +21,38 @@ lists are `Paginated<T> = { items, page, pageSize, total }` and every error is
 cp .env.example .env          # fill in the values (see comments in the file)
 docker compose up -d          # postgres (host port 5433), redis, storage
 pnpm install                  # also generates the Prisma client
-pnpm prisma:migrate           # apply migrations (from phase B1)
+pnpm prisma:deploy            # apply migrations
+pnpm seed:demo                # mock shop data + demo logins (runs seed:base too; dev only)
 pnpm dev                      # http://localhost:4000/api/v1
 ```
 
 Local `.env` for the compose services:
 
 ```dotenv
-DATABASE_URL=postgresql://petshop:petshop@localhost:5433/petshop
-REDIS_URL=redis://localhost:6379/0
+DATABASE_URL=postgresql://petshop:petshop@127.0.0.1:5433/petshop
+REDIS_URL=redis://127.0.0.1:6379/0
 FRONTEND_ORIGIN=http://localhost:3000
 COOKIE_SECURE=true
-DATABASE_URL_TEST=postgresql://petshop:petshop@localhost:5433/petshop_test
-REDIS_URL_TEST=redis://localhost:6379/15
+DATABASE_URL_TEST=postgresql://petshop:petshop@127.0.0.1:5433/petshop_test
+REDIS_URL_TEST=redis://127.0.0.1:6379/15
 ```
+
+## Database
+
+- Schema: `prisma/schema.prisma`; migrations in `prisma/migrations` (CHECK constraints, the order
+  number sequence and the audit-log trigger are hand-written migration SQL). A migration that
+  has been committed is never edited: changes go into a new migration.
+- `test/db/schema-drift.e2e-spec.ts` fails when the migrated database and the schema differ.
+- Seeds:
+  - `pnpm seed:base` — locations, admin roles/permissions, default settings. Production-safe,
+    idempotent, never overwrites changed settings.
+  - `pnpm seed:demo` — the frontend's mock shop (catalog, reviews, coupons, content, demo orders
+    PS-250101..105) plus demo logins. Refuses `NODE_ENV=production` and non-local database hosts
+    (`--force` overrides the host check only). Idempotent.
+- Demo logins (development only): customer `demo@petshop.test` / `demo12345` (phone
+  `01712345678`); admins `admin@`, `manager@`, `orders@`, `editor@petshop.test` / `DemoAdmin#2026`.
+- Browse the data: `pnpm prisma:studio` (http://localhost:5555), or any Postgres client at
+  `127.0.0.1:5433`, user `petshop`, password `petshop`, database `petshop`.
 
 ## Scripts
 
@@ -45,10 +63,13 @@ REDIS_URL_TEST=redis://localhost:6379/15
 | `pnpm start`          | Run the build (`node dist/main.js`)                        |
 | `pnpm lint`           | ESLint (type-aware)                                        |
 | `pnpm typecheck`      | `tsc --noEmit`                                             |
-| `pnpm test`           | Unit tests (`src/**/*.spec.ts`)                            |
+| `pnpm test`           | Unit tests (`src/**/*.spec.ts`, `prisma/**/*.spec.ts`)     |
 | `pnpm test:e2e`       | E2E tests (`test/**/*.e2e-spec.ts`, need Postgres + Redis) |
 | `pnpm prisma:migrate` | Create/apply a migration in development                    |
-| `pnpm prisma:deploy`  | Apply migrations in production                             |
+| `pnpm prisma:deploy`  | Apply migrations (production, CI)                          |
+| `pnpm prisma:studio`  | Browse the database                                        |
+| `pnpm seed:base`      | Reference data (production-safe)                           |
+| `pnpm seed:demo`      | Mock shop + demo logins (development only)                 |
 
 ## Layout
 

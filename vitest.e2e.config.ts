@@ -11,6 +11,8 @@ export default defineConfig({
   test: {
     include: ['test/**/*.e2e-spec.ts'],
     environment: 'node',
+    // Migrates the test database (name must end in "_test") before any suite runs.
+    globalSetup: ['test/setup/migrate-test-db.ts'],
     // E2E suites share one test database: run files one after another.
     fileParallelism: false,
     testTimeout: 30_000,

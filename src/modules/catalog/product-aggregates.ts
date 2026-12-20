@@ -1,0 +1,69 @@
+import type { PrismaClient } from '../../generated/prisma/client.js';
+
+/** A Prisma client or interactive-transaction client (raw SQL is all this needs). */
+export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
+
+/**
+ * Recomputes the denormalized product columns from their sources. The ONLY writer of:
+ *
+ * - variant_count, in_stock, listing_price, listing_compare_at_price, default_variant_id
+ *   (from live variants: listing = cheapest in-stock variant, or cheapest overall when sold out;
+ *   default = the is_default variant if in stock, else the first in-stock one, else null),
+ * - rating_average (1 decimal, like the frontend mock) and rating_count (approved reviews),
+ * - search_vector ('simple' config: Bangla + English text must not be stemmed).
+ *
+ * Callers run it in the SAME transaction as the change: variant/stock writes (catalog CRUD,
+ * order create/cancel/expiry/restock), review approve/reject, product name/brand/tags edits.
+ * sold_count is NOT recomputed (historic counts): orders add on delivered, subtract on returned.
+ *
+ * `productIds` omitted = every product (seed, repair).
+ */
+export async function recomputeProductAggregates(
+  db: RawSqlClient,
+  productIds?: readonly string[],
+): Promise<number> {
+  const ids = productIds ? [...productIds] : null;
+  if (ids && !ids.length) return 0;
+  return db.$executeRaw`
+    WITH target AS (
+      SELECT id FROM products WHERE ${ids}::uuid[] IS NULL OR id = ANY(${ids}::uuid[])
+    ),
+    v AS (
+      SELECT t.id AS product_id,
+        count(pv.id)::int AS variant_count,
+        coalesce(bool_or(pv.stock > 0), false) AS in_stock,
+        (array_agg(pv.id ORDER BY (pv.stock > 0) DESC, pv.price, pv.position, pv.id)
+          FILTER (WHERE pv.id IS NOT NULL))[1] AS listing_variant_id,
+        (array_agg(pv.id ORDER BY pv.is_default DESC, pv.position, pv.id)
+          FILTER (WHERE pv.stock > 0))[1] AS default_variant_id
+      FROM target t
+      LEFT JOIN product_variants pv ON pv.product_id = t.id AND pv.deleted_at IS NULL
+      GROUP BY t.id
+    ),
+    r AS (
+      SELECT t.id AS product_id,
+        count(rv.id)::int AS rating_count,
+        coalesce(round(avg(rv.rating)::numeric, 1), 0) AS rating_average
+      FROM target t
+      LEFT JOIN reviews rv ON rv.product_id = t.id AND rv.status = 'approved'
+      GROUP BY t.id
+    )
+    UPDATE products p SET
+      variant_count = v.variant_count,
+      in_stock = v.in_stock,
+      listing_price = lv.price,
+      listing_compare_at_price = lv.compare_at_price,
+      default_variant_id = v.default_variant_id,
+      rating_count = r.rating_count,
+      rating_average = r.rating_average,
+      search_vector =
+        setweight(to_tsvector('simple', p.name), 'A')
+        || setweight(to_tsvector('simple',
+             coalesce((SELECT b.name FROM brands b WHERE b.id = p.brand_id), '')), 'A')
+        || setweight(to_tsvector('simple', array_to_string(p.tags, ' ')), 'B')
+        || setweight(to_tsvector('simple', p.short_description), 'C')
+    FROM v
+    JOIN r ON r.product_id = v.product_id
+    LEFT JOIN product_variants lv ON lv.id = v.listing_variant_id
+    WHERE p.id = v.product_id`;
+}

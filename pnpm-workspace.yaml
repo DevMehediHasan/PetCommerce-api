@@ -3,4 +3,5 @@ allowBuilds:
   '@prisma/engines': true
   prisma: true
   '@swc/core': true
+  esbuild: true
   '@scarf/scarf': false
