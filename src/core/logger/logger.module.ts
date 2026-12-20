@@ -36,7 +36,8 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
           },
           customLogLevel: (_req, res, error) =>
             error || res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
-          autoLogging: { ignore: (req) => req.url?.startsWith('/api/v1/health') ?? false },
+          // Health checks (served outside /api/v1) poll every few seconds: not worth a log line.
+          autoLogging: { ignore: (req) => /^\/health(\/ready)?\/?(\?|$)/.test(req.url ?? '') },
           ...(env.NODE_ENV === 'development'
             ? { transport: { target: 'pino-pretty', options: { singleLine: true } } }
             : {}),

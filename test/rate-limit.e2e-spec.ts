@@ -33,6 +33,6 @@ describe('Global rate limit (needs Redis)', () => {
   });
 
   it('does not count health checks', async () => {
-    await request(app.getHttpServer()).get(`/${API_PREFIX}/health`).expect(200);
+    await request(app.getHttpServer()).get('/health').expect(200);
   });
 });

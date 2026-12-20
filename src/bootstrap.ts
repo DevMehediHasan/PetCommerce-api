@@ -13,6 +13,8 @@ import { validationException } from './core/errors/validation.js';
 import { csrfCookieMiddleware, CSRF_HEADER } from './core/security/csrf.js';
 
 export const API_PREFIX = 'api/v1';
+/** Routes served without API_PREFIX (internal only; see setGlobalPrefix below). */
+export const HEALTH_PATHS = ['health', 'health/ready'] as const;
 
 /**
  * Creates and configures the app (shared by main.ts and the e2e tests): security headers,
@@ -57,7 +59,9 @@ export async function createApp(
   });
   app.use(csrfCookieMiddleware(env.COOKIE_SECURE));
 
-  app.setGlobalPrefix(API_PREFIX);
+  // Health stays outside /api/v1: the reverse proxy forwards only /api/v1, so /health and
+  // /health/ready are reachable on the app port only (Docker/orchestrator healthchecks).
+  app.setGlobalPrefix(API_PREFIX, { exclude: [...HEALTH_PATHS] });
   app.useGlobalPipes(new StandardSchemaValidationPipe({ exceptionFactory: validationException }));
   app.useGlobalFilters(new AllExceptionsFilter(env.NODE_ENV !== 'production'));
   app.enableShutdownHooks();

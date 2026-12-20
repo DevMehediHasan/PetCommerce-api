@@ -66,7 +66,7 @@ src/
     redis/              shared ioredis client
     rate-limit/         Redis rate limiter + @RateLimit()
     security/           CSRF (Origin + double-submit) guard, GET /csrf
-    health/             GET /health, GET /health/ready
+    health/             GET /health, GET /health/ready (outside /api/v1, internal only)
   modules/              business modules (added phase by phase)
   generated/prisma/     generated Prisma client (gitignored)
 prisma/                 schema + migrations
@@ -76,6 +76,8 @@ test/                   e2e tests
 ## API conventions
 
 - Prefix `/api/v1`. Swagger UI at `/api/v1/docs` in development when `SWAGGER_ENABLED=true`.
+- Exception: health checks live at `/health` (liveness) and `/health/ready` (database + Redis),
+  outside the prefix, so the public proxy (which forwards only `/api/v1`) never exposes them.
 - Money: integer poisha. IDs: UUID (v7 for new rows). Times: UTC, ISO strings.
 - Validation errors: `422 VALIDATION_FAILED` with `details.fieldErrors` keyed by dotted path.
 - Errors never leak internals in production (5xx → `INTERNAL_ERROR` with a generic message).
@@ -84,11 +86,43 @@ test/                   e2e tests
 
 - helmet headers, CORS limited to `FRONTEND_ORIGIN` (with credentials), JSON body limit 100 kB.
 - `trust proxy` from `TRUST_PROXY`; behind Cloudflare the client IP comes from
-  `CF-Connecting-IP` (`TRUST_CLOUDFLARE=true`).
+  `CF-Connecting-IP` (`TRUST_CLOUDFLARE=true`), but only when the direct peer is a trusted proxy.
+  A forged header on a direct request is ignored.
 - CSRF for cookie auth: every POST/PUT/PATCH/DELETE must come from `FRONTEND_ORIGIN`
   (Origin, else Referer) and send header `X-CSRF-Token` equal to the `ps_csrf` cookie. The cookie
   is issued on any response when missing, or explicitly by `GET /api/v1/csrf`.
   Server-to-server endpoints opt out with `@SkipCsrf()`.
 - Rate limits in Redis: global per-IP limit on every route, stricter `@RateLimit()` policies on
-  sensitive routes. The global limit fails open if Redis is down; OTP/login limits fail closed.
+  sensitive routes. The global limit fails open if Redis is down (logged); OTP/login limits will fail closed
+  (added with those routes in B3).
 - Logs redact cookies, tokens, passwords, phone, email, address and IPs.
+
+## Deployment notes
+
+- Caddy forwards only `/api/v1/*` to the API (same origin as the Next.js site). Health checks
+  (Docker/orchestrator) call the app port directly: `http://127.0.0.1:4000/health/ready`.
+- The API port must not be reachable from the internet: only Caddy (and healthchecks) talk to it.
+- Behind Cloudflare (`TRUST_CLOUDFLARE=true`, `TRUST_PROXY=loopback` with Caddy on the same host):
+  Caddy must trust `CF-Connecting-IP` from Cloudflare's IP ranges only and overwrite it for every
+  other peer, otherwise a client that reaches Caddy directly could choose its own IP:
+
+  ```caddyfile
+  {
+    servers {
+      # Cloudflare ranges: https://www.cloudflare.com/ips/ (or the caddy-cloudflare-ip module)
+      trusted_proxies static 173.245.48.0/20 103.21.244.0/22 ... 2400:cb00::/32 ...
+      client_ip_headers CF-Connecting-IP
+    }
+  }
+  shop.example.com {
+    handle /api/v1/* {
+      reverse_proxy 127.0.0.1:4000 {
+        # {client_ip} is CF-Connecting-IP only when the peer is a trusted (Cloudflare) proxy.
+        header_up CF-Connecting-IP {client_ip}
+      }
+    }
+    handle { reverse_proxy 127.0.0.1:3000 }
+  }
+  ```
+
+  Better still, firewall ports 80/443 to Cloudflare's ranges.

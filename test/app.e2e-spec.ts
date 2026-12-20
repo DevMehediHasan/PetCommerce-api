@@ -45,16 +45,19 @@ describe('App baseline (no database / Redis available)', () => {
   });
 
   it('GET /health is up without dependencies', async () => {
-    const response = await request(app.getHttpServer()).get(`/${API_PREFIX}/health`).expect(200);
+    const response = await request(app.getHttpServer()).get('/health').expect(200);
     expect(response.body).toEqual({ status: 'ok' });
     expect(response.headers['x-request-id']).toBeTruthy();
     expect(response.headers['x-powered-by']).toBeUndefined();
   });
 
+  it('health is not served under /api/v1 (the reverse proxy forwards only /api/v1)', async () => {
+    await request(app.getHttpServer()).get(`/${API_PREFIX}/health`).expect(404);
+    await request(app.getHttpServer()).get(`/${API_PREFIX}/health/ready`).expect(404);
+  });
+
   it('GET /health/ready reports the dependencies as down with 503', async () => {
-    const response = await request(app.getHttpServer())
-      .get(`/${API_PREFIX}/health/ready`)
-      .expect(503);
+    const response = await request(app.getHttpServer()).get('/health/ready').expect(503);
     expect(response.body).toEqual({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Service not ready.',
