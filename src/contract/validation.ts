@@ -73,3 +73,39 @@ export const verificationTokenSchema = z.string().min(1).max(200);
 
 /** Captcha token (checked by CaptchaService, which also reports a missing one). */
 export const captchaTokenSchema = z.string().max(4096).optional();
+
+/** Frontend src/lib/validation/common.ts idSchema. */
+export const idSchema = z.uuid({ error: 'Invalid selection' });
+
+/* ─── Addresses (frontend src/lib/validation/address.ts) ─── */
+
+export const addressFieldsSchema = z.object({
+  fullName: personNameSchema,
+  phone: bdPhoneSchema,
+  divisionId: idSchema,
+  districtId: idSchema,
+  areaId: idSchema,
+  addressLine: z
+    .string()
+    .trim()
+    .min(5, { error: 'Please enter your full address (house, road, area)' })
+    .max(200, { error: 'Address must be at most 200 characters' }),
+  landmark: optionalText(100),
+});
+
+export const savedAddressSchema = addressFieldsSchema.extend({
+  label: z.enum(['home', 'office', 'other']),
+  isDefault: z.boolean(),
+});
+
+/* ─── Reviews (frontend src/lib/validation/review.ts) ─── */
+
+export const reviewFormSchema = z.object({
+  rating: z.int().min(1, { error: 'Please select a rating' }).max(5),
+  title: optionalText(100),
+  body: z
+    .string()
+    .trim()
+    .min(10, { error: 'Review must be at least 10 characters' })
+    .max(2000, { error: 'Review must be at most 2000 characters' }),
+});

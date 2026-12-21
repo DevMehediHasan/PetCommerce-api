@@ -17,6 +17,28 @@ const secret = (min: number) =>
 const optionalVar = <T extends z.ZodType>(schema: T) =>
   z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
 
+/**
+ * S3-compatible object storage (uploads). Dev: RustFS from docker compose; production:
+ * Cloudflare R2. Separate so scripts (pnpm storage:init) can validate only these.
+ */
+export const storageEnvShape = {
+  /** S3 API endpoint, e.g. http://127.0.0.1:9000 (RustFS) or https://<account>.r2.cloudflarestorage.com */
+  STORAGE_ENDPOINT: z.url({ protocol: /^https?$/ }),
+  /** R2: "auto". RustFS/MinIO: any region name, e.g. us-east-1. */
+  STORAGE_REGION: optionalVar(z.string().trim().min(1)).transform((value) => value ?? 'auto'),
+  STORAGE_BUCKET: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, { error: 'must be a valid S3 bucket name' }),
+  STORAGE_ACCESS_KEY: z.string().min(1),
+  STORAGE_SECRET_KEY: z.string().min(1),
+  /** Public base URL objects are served from (bucket URL or CDN/custom domain), no trailing slash. */
+  STORAGE_PUBLIC_URL: z
+    .url({ protocol: /^https?$/ })
+    .transform((value) => value.replace(/\/+$/, '')),
+  /** Path-style URLs (http://host/bucket/key): true for RustFS/MinIO, false for R2. */
+  STORAGE_FORCE_PATH_STYLE: optionalVar(bool).transform((value) => value ?? false),
+};
+
 const trustProxy = z
   .string()
   .trim()
@@ -69,6 +91,8 @@ export const envSchema = z
     /** "none" accepts any non-empty token (development); "turnstile" verifies with Cloudflare. */
     CAPTCHA_PROVIDER: z.enum(['none', 'turnstile']).default('none'),
     TURNSTILE_SECRET_KEY: optionalVar(z.string()),
+
+    ...storageEnvShape,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.COOKIE_SECURE) {
@@ -97,6 +121,13 @@ export const envSchema = z
         code: 'custom',
         path: ['CAPTCHA_PROVIDER'],
         message: 'must be turnstile in production',
+      });
+    }
+    if (env.NODE_ENV === 'production' && !env.STORAGE_PUBLIC_URL.startsWith('https://')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['STORAGE_PUBLIC_URL'],
+        message: 'must be https in production',
       });
     }
     if (env.CAPTCHA_PROVIDER === 'turnstile' && !env.TURNSTILE_SECRET_KEY) {

@@ -37,18 +37,20 @@ export async function resolveCustomer(
   return current;
 }
 
-/** Customer endpoints (/me/*): 401 UNAUTHENTICATED without a valid session. */
+/**
+ * Customer endpoints (/me/*): 401 UNAUTHENTICATED without a valid session. Responses are
+ * `Cache-Control: private, no-store`.
+ */
 @Injectable()
 export class CustomerAuthGuard implements CanActivate {
   constructor(private readonly sessions: SessionService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const http = context.switchToHttp();
-    const customer = await resolveCustomer(
-      this.sessions,
-      http.getRequest<Request>(),
-      http.getResponse<Response>(),
-    );
+    const response = http.getResponse<Response>();
+    // Personal data: never stored by the browser or any shared cache.
+    response.setHeader('Cache-Control', 'private, no-store');
+    const customer = await resolveCustomer(this.sessions, http.getRequest<Request>(), response);
     if (!customer) {
       throw new AppException(
         401,

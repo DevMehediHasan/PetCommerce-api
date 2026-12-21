@@ -8,6 +8,11 @@ const valid = {
   FRONTEND_ORIGIN: 'http://localhost:3000/',
   HASH_PEPPER: 'x'.repeat(32),
   INTERNAL_API_KEY: 'k'.repeat(32),
+  STORAGE_ENDPOINT: 'http://127.0.0.1:9000',
+  STORAGE_BUCKET: 'petshop-media',
+  STORAGE_ACCESS_KEY: 'access',
+  STORAGE_SECRET_KEY: 'secret',
+  STORAGE_PUBLIC_URL: 'http://127.0.0.1:9000/petshop-media/',
 };
 
 describe('loadEnv', () => {
@@ -69,5 +74,25 @@ describe('loadEnv', () => {
       loadEnv({ ...valid, CAPTCHA_PROVIDER: 'turnstile', TURNSTILE_SECRET_KEY: 's' })
         .CAPTCHA_PROVIDER,
     ).toBe('turnstile');
+  });
+
+  it('storage: required, defaults for region/path style, public URL without trailing slash', () => {
+    const env = loadEnv({ ...valid, STORAGE_REGION: '', STORAGE_FORCE_PATH_STYLE: '' });
+    expect(env.STORAGE_REGION).toBe('auto');
+    expect(env.STORAGE_FORCE_PATH_STYLE).toBe(false);
+    expect(env.STORAGE_PUBLIC_URL).toBe('http://127.0.0.1:9000/petshop-media');
+    expect(loadEnv({ ...valid, STORAGE_FORCE_PATH_STYLE: 'true' }).STORAGE_FORCE_PATH_STYLE).toBe(
+      true,
+    );
+    expect(() => loadEnv({ ...valid, STORAGE_BUCKET: undefined })).toThrow(/STORAGE_BUCKET/);
+    expect(() => loadEnv({ ...valid, STORAGE_BUCKET: 'Bad_Bucket' })).toThrow(/STORAGE_BUCKET/);
+    expect(() => loadEnv({ ...valid, STORAGE_ENDPOINT: 'ftp://x' })).toThrow(/STORAGE_ENDPOINT/);
+    expect(() =>
+      loadEnv({
+        ...valid,
+        NODE_ENV: 'production',
+        STORAGE_PUBLIC_URL: 'http://media.example.com',
+      }),
+    ).toThrow(/STORAGE_PUBLIC_URL: must be https/);
   });
 });

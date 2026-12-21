@@ -10,13 +10,18 @@ import { RedisModule } from './core/redis/redis.module.js';
 import { CaptchaModule } from './core/captcha/captcha.service.js';
 import { PublicCacheInterceptor } from './core/http/public-cache.js';
 import { SecurityModule } from './core/security/security.module.js';
+import { StorageModule } from './core/storage/storage.service.js';
 import { type Clock, ClockModule } from './core/time/clock.js';
+import { AddressesModule } from './modules/addresses/addresses.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { CartModule } from './modules/cart/cart.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { ContentModule } from './modules/content/content.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
 import { LocationsModule } from './modules/locations/locations.module.js';
+import { MediaModule } from './modules/media/media.module.js';
 import { OtpModule } from './modules/otp/otp.module.js';
+import { PetsModule } from './modules/pets/pets.module.js';
 import { ReviewsModule } from './modules/reviews/reviews.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
 import { SupportModule } from './modules/support/support.module.js';
@@ -41,6 +46,7 @@ export class AppModule {
         RedisModule,
         SecurityModule,
         CaptchaModule,
+        StorageModule,
         HealthModule,
         SettingsModule,
         LocationsModule,
@@ -51,6 +57,10 @@ export class AppModule {
         AuthModule,
         CustomersModule,
         SupportModule,
+        AddressesModule,
+        MediaModule,
+        PetsModule,
+        CartModule,
       ],
     };
   }

@@ -32,3 +32,22 @@ export interface ReviewQuery extends PageQuery {
   sort?: 'newest' | 'rating_desc' | 'rating_asc';
   rating?: number;
 }
+
+/* ─── Backend additions (not in the frontend yet; see the frontend change list) ─── */
+
+/** POST /products/:productId/reviews (logged in) → 201 Review (status "pending"). */
+export interface ReviewRequest {
+  /** Integer 1–5. */
+  rating: number;
+  title?: string;
+  body: string;
+}
+
+/** GET /me/reviews/eligibility?productId= */
+export interface ReviewEligibility {
+  canReview: boolean;
+  /** Why not: no delivered order with this product yet, or already reviewed. */
+  reason: 'not_purchased' | 'already_reviewed' | null;
+  /** The customer's own review of this product (any status), if any. */
+  review: Review | null;
+}

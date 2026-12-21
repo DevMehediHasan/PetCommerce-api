@@ -111,6 +111,45 @@ export class ProductsService {
     });
   }
 
+  /* ─── Lookups for other modules (cart/wishlist sync, review submit) ─── */
+
+  /**
+   * Stock of each variant that can be bought now: variant not deleted, product live (active, not
+   * deleted, in a visible category) — the mock quote's "available" rule. Others are absent.
+   */
+  async purchasableVariantStock(variantIds: readonly string[]): Promise<Map<string, number>> {
+    const ids = [...new Set(variantIds)];
+    if (!ids.length) return new Map();
+    const taxonomy = await this.taxonomy.load();
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; stock: number }>>`
+      SELECT v.id, v.stock FROM product_variants v
+      JOIN products p ON p.id = v.product_id
+      WHERE v.id = ANY(${ids}::uuid[]) AND v.deleted_at IS NULL
+        AND ${liveProducts(taxonomy.visibleIds)}`;
+    return new Map(rows.map((row) => [row.id, row.stock]));
+  }
+
+  /** Ids of products that exist and are not deleted (wishlist entries may be hidden ones). */
+  async existingProductIds(productIds: readonly string[]): Promise<Set<string>> {
+    const ids = [...new Set(productIds)];
+    if (!ids.length) return new Set();
+    const rows = await this.prisma.product.findMany({
+      where: { id: { in: ids }, deletedAt: null },
+      select: { id: true },
+    });
+    return new Set(rows.map((row) => row.id));
+  }
+
+  /** The product is shown in the shop (active, not deleted, in a visible category). */
+  async isLive(productId: string): Promise<boolean> {
+    if (!isUuid(productId)) return false;
+    const taxonomy = await this.taxonomy.load();
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT p.id FROM products p
+      WHERE p.id = ${productId}::uuid AND ${liveProducts(taxonomy.visibleIds)}`;
+    return rows.length > 0;
+  }
+
   /* ─── Facets ─── */
 
   async facets(query: ProductQuery): Promise<ProductFacets> {

@@ -410,6 +410,8 @@ model CartItem {
   userId    String         @map("user_id") @db.Uuid
   variantId String         @map("variant_id") @db.Uuid
   quantity  Int
+  /// Line order as the customer added them (0 = first).
+  position  Int            @default(0)
   createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
   user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)

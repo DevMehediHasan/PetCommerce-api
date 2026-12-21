@@ -23,6 +23,7 @@ docker compose up -d          # postgres (host port 5433), redis, storage
 pnpm install                  # also generates the Prisma client
 pnpm prisma:deploy            # apply migrations
 pnpm seed:demo                # mock shop data + demo logins (runs seed:base too; dev only)
+pnpm storage:init             # upload bucket in RustFS, public-read (idempotent; dev only)
 pnpm dev                      # http://localhost:4000/api/v1
 ```
 
@@ -71,20 +72,21 @@ credentials when the volume is first created: changing them later needs `docker 
 
 ## Scripts
 
-| Script                | What it does                                               |
-| --------------------- | ---------------------------------------------------------- |
-| `pnpm dev`            | Compile in watch mode and restart the API on change        |
-| `pnpm build`          | Production build to `dist/`                                |
-| `pnpm start`          | Run the build (`node dist/main.js`)                        |
-| `pnpm lint`           | ESLint (type-aware)                                        |
-| `pnpm typecheck`      | `tsc --noEmit`                                             |
-| `pnpm test`           | Unit tests (`src/**/*.spec.ts`, `prisma/**/*.spec.ts`)     |
-| `pnpm test:e2e`       | E2E tests (`test/**/*.e2e-spec.ts`, need Postgres + Redis) |
-| `pnpm prisma:migrate` | Create/apply a migration in development                    |
-| `pnpm prisma:deploy`  | Apply migrations (production, CI)                          |
-| `pnpm prisma:studio`  | Browse the database                                        |
-| `pnpm seed:base`      | Reference data (production-safe)                           |
-| `pnpm seed:demo`      | Mock shop + demo logins (development only)                 |
+| Script                | What it does                                                       |
+| --------------------- | ------------------------------------------------------------------ |
+| `pnpm dev`            | Compile in watch mode and restart the API on change                |
+| `pnpm build`          | Production build to `dist/`                                        |
+| `pnpm start`          | Run the build (`node dist/main.js`)                                |
+| `pnpm lint`           | ESLint (type-aware)                                                |
+| `pnpm typecheck`      | `tsc --noEmit`                                                     |
+| `pnpm test`           | Unit tests (`src/**/*.spec.ts`, `prisma/**/*.spec.ts`)             |
+| `pnpm test:e2e`       | E2E tests (`test/**/*.e2e-spec.ts`, need Postgres, Redis, storage) |
+| `pnpm prisma:migrate` | Create/apply a migration in development                            |
+| `pnpm prisma:deploy`  | Apply migrations (production, CI)                                  |
+| `pnpm prisma:studio`  | Browse the database                                                |
+| `pnpm seed:base`      | Reference data (production-safe)                                   |
+| `pnpm seed:demo`      | Mock shop + demo logins (development only)                         |
+| `pnpm storage:init`   | Create the dev upload bucket (development only)                    |
 
 ## Layout
 

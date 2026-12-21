@@ -27,9 +27,11 @@
     "prisma:studio": "prisma studio --port 5555",
     "seed:base": "tsx prisma/seed/base.ts",
     "seed:demo": "tsx prisma/seed/demo.ts",
+    "storage:init": "tsx scripts/storage-init.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
     "@nestjs/common": "^12.7.0",
     "@nestjs/core": "^12.7.0",
     "@nestjs/platform-express": "^12.7.0",
@@ -41,12 +43,14 @@
     "express": "^5.3.0",
     "helmet": "^9.0.0",
     "ioredis": "^6.2.0",
+    "multer": "^2.5.0",
     "nestjs-pino": "^5.3.2",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
+    "sharp": "^0.35.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -56,6 +60,7 @@
     "@swc/core": "^1.16.31",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
     "@types/node": "^24.19.5",
     "@types/supertest": "^7.2.1",
     "eslint": "^10.17.0",

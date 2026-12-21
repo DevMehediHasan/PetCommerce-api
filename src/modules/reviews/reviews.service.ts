@@ -5,10 +5,26 @@ import type { Paginated, Review, ReviewQuery, ReviewSummary } from '../../contra
 import { pageRequest, paginated } from '../../core/http/pagination.js';
 import { isUuid } from '../../core/http/query-params.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
-import type { Prisma } from '../../generated/prisma/client.js';
+import type { Prisma, Review as ReviewRow } from '../../generated/prisma/client.js';
 
 export const REVIEWS_PAGE_SIZE = 10;
 export const REVIEWS_MAX_PAGE_SIZE = 60;
+
+export function toReview(r: ReviewRow): Review {
+  return {
+    id: r.id,
+    productId: r.productId,
+    userId: r.userId,
+    authorName: r.authorName,
+    rating: r.rating,
+    ...optional('title', r.title),
+    body: r.body,
+    images: imageAssets(r.images),
+    isVerifiedPurchase: r.isVerifiedPurchase,
+    status: r.status,
+    createdAt: iso(r.createdAt),
+  };
+}
 
 /** Approved reviews only; an unknown product simply has none (like the mock). */
 @Injectable()
@@ -39,23 +55,7 @@ export class ReviewsService {
       this.prisma.review.count({ where }),
       this.prisma.review.findMany({ where, orderBy, skip: page.offset, take: page.pageSize }),
     ]);
-    return paginated(
-      rows.map((r): Review => ({
-        id: r.id,
-        productId: r.productId,
-        userId: r.userId,
-        authorName: r.authorName,
-        rating: r.rating,
-        ...optional('title', r.title),
-        body: r.body,
-        images: imageAssets(r.images),
-        isVerifiedPurchase: r.isVerifiedPurchase,
-        status: r.status,
-        createdAt: iso(r.createdAt),
-      })),
-      total,
-      page,
-    );
+    return paginated(rows.map(toReview), total, page);
   }
 
   async summary(productId: string): Promise<ReviewSummary> {
