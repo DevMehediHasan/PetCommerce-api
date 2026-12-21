@@ -710,7 +710,12 @@ describe('review submit & eligibility', () => {
     ).id;
   });
 
-  const review = { rating: 5, title: 'Great food', body: 'My dog loves it, will buy again.' };
+  // Markup is kept as literal text: stored and returned verbatim, never interpreted as HTML.
+  const review = {
+    rating: 5,
+    title: '  Great <b>food</b>  ',
+    body: 'My dog loves it <script>alert(1)</script> & will buy again.',
+  };
 
   it('only after a delivered order with the product; pending until moderated', async () => {
     const stranger = await customer();
@@ -744,8 +749,8 @@ describe('review submit & eligibility', () => {
       userId: demo.userId,
       authorName: 'Demo C.',
       rating: 5,
-      title: 'Great food',
-      body: 'My dog loves it, will buy again.',
+      title: 'Great <b>food</b>',
+      body: 'My dog loves it <script>alert(1)</script> & will buy again.',
       images: [],
       isVerifiedPurchase: true,
       status: 'pending',
@@ -775,6 +780,7 @@ describe('review submit & eligibility', () => {
     ]);
     const row = await prisma.review.findUniqueOrThrow({ where: { id: created.id } });
     expect(row.orderItemId).not.toBeNull();
+    expect([row.title, row.body]).toEqual([created.title, created.body]);
   });
 
   it('validation, unknown product, login required', async () => {
@@ -788,6 +794,24 @@ describe('review submit & eligibility', () => {
       'body',
       'rating',
     ]);
+    // Length limits (frontend reviewFormSchema): title ≤ 100, body 10–2000 after trimming.
+    const tooLong = await b.post(`/products/${deliveredProductId}/reviews`, {
+      rating: 4,
+      title: 't'.repeat(101),
+      body: 'b'.repeat(2001),
+    });
+    expect(tooLong.status).toBe(422);
+    expect(tooLong.body.details.fieldErrors).toEqual({
+      title: ['Must be at most 100 characters'],
+      body: ['Review must be at most 2000 characters'],
+    });
+    const padded = await b.post(`/products/${deliveredProductId}/reviews`, {
+      rating: 4,
+      body: `   ${'x'.repeat(9)}   `,
+    });
+    expect(padded.body.details.fieldErrors).toEqual({
+      body: ['Review must be at least 10 characters'],
+    });
     const unknownProduct = await b.post(
       '/products/0190a5f2-0000-7000-8000-00000000abcd/reviews',
       review,
