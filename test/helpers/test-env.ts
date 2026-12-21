@@ -60,6 +60,8 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     OTP_DEV_FIXED_CODE: TEST_OTP_CODE,
     COOKIE_SECURE: 'false',
     ...testStorage,
+    // Job workers off: suites call the job services directly (one suite turns them on).
+    JOBS_ENABLED: 'false',
     ...overrides,
   });
 }

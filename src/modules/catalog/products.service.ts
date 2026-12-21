@@ -4,6 +4,7 @@ import { imageAsset, iso, optional, seoMeta } from '../../contract/mappers.js';
 import type {
   AttributeFacet,
   FacetOption,
+  ImageAsset,
   Paginated,
   ProductDetail,
   ProductFacets,
@@ -41,6 +42,20 @@ import { type Taxonomy, TaxonomyService } from './taxonomy.js';
 export const DEFAULT_PAGE_SIZE = 24;
 export const MAX_PAGE_SIZE = 60;
 const SUGGESTION_LIMITS = { products: 6, categories: 4, brands: 3 } as const;
+
+/** A purchasable variant as pricing and order snapshots see it. */
+export interface PricingVariant {
+  variantId: string;
+  productId: string;
+  productSlug: string;
+  productName: string;
+  variantName: string;
+  sku: string;
+  price: number;
+  compareAtPrice: number | null;
+  stock: number;
+  image: ImageAsset | null;
+}
 
 export const productNotFound = () =>
   new AppException(404, ErrorCode.NOT_FOUND, 'Product not found');
@@ -127,6 +142,31 @@ export class ProductsService {
       WHERE v.id = ANY(${ids}::uuid[]) AND v.deleted_at IS NULL
         AND ${liveProducts(taxonomy.visibleIds)}`;
     return new Map(rows.map((row) => [row.id, row.stock]));
+  }
+
+  /**
+   * Everything pricing needs for each purchasable variant (same rule as
+   * purchasableVariantStock). The image is the variant's, else the product's first image.
+   */
+  async variantsForPricing(variantIds: readonly string[]): Promise<Map<string, PricingVariant>> {
+    const ids = [...new Set(variantIds)].filter(isUuid);
+    if (!ids.length) return new Map();
+    const taxonomy = await this.taxonomy.load();
+    const rows = await this.prisma.$queryRaw<
+      Array<Omit<PricingVariant, 'image'> & { image: unknown }>
+    >`
+      SELECT v.id AS "variantId", p.id AS "productId", p.slug AS "productSlug",
+        p.name AS "productName", v.name AS "variantName", v.sku, v.price,
+        v.compare_at_price AS "compareAtPrice", v.stock,
+        coalesce(v.image, (SELECT jsonb_build_object('url', i.url, 'alt', i.alt,
+                                   'width', i.width, 'height', i.height)
+                             FROM product_images i WHERE i.product_id = p.id
+                             ORDER BY i.position, i.id LIMIT 1)) AS image
+      FROM product_variants v
+      JOIN products p ON p.id = v.product_id
+      WHERE v.id = ANY(${ids}::uuid[]) AND v.deleted_at IS NULL
+        AND ${liveProducts(taxonomy.visibleIds)}`;
+    return new Map(rows.map((row) => [row.variantId, { ...row, image: imageAsset(row.image) }]));
   }
 
   /** Ids of products that exist and are not deleted (wishlist entries may be hidden ones). */

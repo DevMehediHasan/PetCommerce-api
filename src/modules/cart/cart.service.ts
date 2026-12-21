@@ -52,6 +52,25 @@ export class CartService {
     return this.writeCart(userId, (saved) => [...saved, ...guest]);
   }
 
+  /**
+   * After an order from the cart (COD: placed; online: paid): the ordered quantities leave the
+   * saved cart. A line with more than was ordered stays with the rest.
+   */
+  async removeOrdered(userId: string, ordered: readonly CartLine[]): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await lockKey(tx, `cart:${userId}`);
+      for (const line of ordered) {
+        await tx.cartItem.deleteMany({
+          where: { userId, variantId: line.variantId, quantity: { lte: line.quantity } },
+        });
+        await tx.cartItem.updateMany({
+          where: { userId, variantId: line.variantId, quantity: { gt: line.quantity } },
+          data: { quantity: { decrement: line.quantity } },
+        });
+      }
+    });
+  }
+
   private async writeCart(
     userId: string,
     combine: (saved: CartLine[]) => CartLine[],

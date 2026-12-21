@@ -93,6 +93,11 @@ export const envSchema = z
     TURNSTILE_SECRET_KEY: optionalVar(z.string()),
 
     ...storageEnvShape,
+
+    /** Online payment gateway. "mock" = dev-only simulated gateway page (refused in production). */
+    PAYMENT_GATEWAY: z.enum(['mock']).default('mock'),
+    /** Run background job workers (order expiry, sweeps) in this process. */
+    JOBS_ENABLED: optionalVar(bool).transform((value) => value ?? true),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.COOKIE_SECURE) {
@@ -114,6 +119,13 @@ export const envSchema = z
         code: 'custom',
         path: ['SMS_PROVIDER'],
         message: 'console prints OTP codes; configure a real SMS gateway in production',
+      });
+    }
+    if (env.NODE_ENV === 'production' && env.PAYMENT_GATEWAY === 'mock') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PAYMENT_GATEWAY'],
+        message: 'mock takes no real money; configure a real gateway in production',
       });
     }
     if (env.NODE_ENV === 'production' && env.CAPTCHA_PROVIDER === 'none') {

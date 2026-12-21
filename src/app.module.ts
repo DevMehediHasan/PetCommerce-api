@@ -11,6 +11,7 @@ import { CaptchaModule } from './core/captcha/captcha.service.js';
 import { PublicCacheInterceptor } from './core/http/public-cache.js';
 import { SecurityModule } from './core/security/security.module.js';
 import { StorageModule } from './core/storage/storage.service.js';
+import { QueueModule } from './core/queue/queue.service.js';
 import { type Clock, ClockModule } from './core/time/clock.js';
 import { AddressesModule } from './modules/addresses/addresses.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
@@ -20,6 +21,7 @@ import { ContentModule } from './modules/content/content.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
 import { LocationsModule } from './modules/locations/locations.module.js';
 import { MediaModule } from './modules/media/media.module.js';
+import { OrdersModule } from './modules/orders/orders.module.js';
 import { OtpModule } from './modules/otp/otp.module.js';
 import { PetsModule } from './modules/pets/pets.module.js';
 import { ReviewsModule } from './modules/reviews/reviews.module.js';
@@ -47,6 +49,7 @@ export class AppModule {
         SecurityModule,
         CaptchaModule,
         StorageModule,
+        QueueModule,
         HealthModule,
         SettingsModule,
         LocationsModule,
@@ -61,6 +64,7 @@ export class AppModule {
         MediaModule,
         PetsModule,
         CartModule,
+        OrdersModule,
       ],
     };
   }

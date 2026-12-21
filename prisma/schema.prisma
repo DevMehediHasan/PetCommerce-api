@@ -132,6 +132,15 @@ enum OrderStatus {
   @@map("order_status")
 }
 
+/// Where an order's lines came from: the cart (ordered lines leave the saved account cart) or
+/// "buy now" (the saved cart is not touched).
+enum OrderSource {
+  cart
+  buy_now
+
+  @@map("order_source")
+}
+
 enum PaymentMethod {
   cod
   bkash
@@ -784,6 +793,7 @@ model Order {
   status           OrderStatus   @default(pending)
   paymentMethod    PaymentMethod @map("payment_method")
   paymentStatus    PaymentStatus @default(unpaid) @map("payment_status")
+  source           OrderSource   @default(buy_now)
   subtotal         Int
   itemDiscount     Int           @default(0) @map("item_discount")
   shippingFee      Int           @map("shipping_fee")
@@ -828,11 +838,12 @@ model Order {
   @@index([phone, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
-  /// Hoarding guard: unpaid pending online orders per phone / per user.
-  @@index([phone], map: "orders_unpaid_online_phone_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status]))"))
-  @@index([userId], map: "orders_unpaid_online_user_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status]))"))
+  /// Hoarding guard: unpaid pending online orders per phone / per user (a failed attempt still
+  /// holds its stock until the order expires, so "failed" counts too).
+  @@index([phone], map: "orders_unpaid_online_phone_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status, 'failed'::payment_status]))"))
+  @@index([userId], map: "orders_unpaid_online_user_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status, 'failed'::payment_status]))"))
   /// Expiry sweep.
-  @@index([paymentDueAt], map: "orders_payment_due_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status]))"))
+  @@index([paymentDueAt], map: "orders_payment_due_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status, 'failed'::payment_status]))"))
   @@map("orders")
 }
 

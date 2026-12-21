@@ -111,6 +111,17 @@ export interface CreateOrderRequest {
   phoneVerificationToken?: string;
   /** Cloudflare Turnstile token. */
   captchaToken?: string;
+  /**
+   * Backend addition: where the lines came from. "cart" (logged in) removes the ordered
+   * quantities from the saved account cart once the order is placed (COD) or paid (online).
+   * Default "buy_now" (saved cart untouched).
+   */
+  source?: 'cart' | 'buy_now';
+  /**
+   * Backend addition: the total the customer saw (CartQuote.total, poisha). When set and the
+   * server's total differs, the order is refused with CART_CHANGED.
+   */
+  expectedTotal?: Money;
 }
 
 /** Online payment started for an order: the browser is sent to `redirectUrl` (the gateway). */

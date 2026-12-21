@@ -5,3 +5,4 @@ allowBuilds:
   '@swc/core': true
   esbuild: true
   '@scarf/scarf': false
+  msgpackr-extract: false

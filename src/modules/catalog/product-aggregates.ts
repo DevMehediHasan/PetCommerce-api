@@ -19,13 +19,20 @@ export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
  * sold_count is NOT recomputed (historic counts): orders add on delivered, subtract on returned.
  *
  * `productIds` omitted = every product (seed, repair).
+ *
+ * `only: 'stock'` (order create/cancel/expiry): just the variant-derived columns, and a row is
+ * written (and locked) only when a value actually changes — every order touches its products,
+ * so unchanged rows must not serialize concurrent orders. Callers pass ids SORTED (lock order:
+ * variants → coupons → products, see orders/order-locks.ts).
  */
 export async function recomputeProductAggregates(
   db: RawSqlClient,
   productIds?: readonly string[],
+  options: { only?: 'stock' } = {},
 ): Promise<number> {
   const ids = productIds ? [...productIds] : null;
   if (ids && !ids.length) return 0;
+  if (options.only === 'stock') return recomputeStockColumns(db, ids);
   return db.$executeRaw`
     WITH target AS (
       SELECT id FROM products WHERE ${ids}::uuid[] IS NULL OR id = ANY(${ids}::uuid[])
@@ -72,4 +79,37 @@ export async function recomputeProductAggregates(
     JOIN r ON r.product_id = v.product_id
     LEFT JOIN product_variants lv ON lv.id = v.listing_variant_id
     WHERE p.id = v.product_id`;
+}
+
+async function recomputeStockColumns(db: RawSqlClient, ids: string[] | null): Promise<number> {
+  return db.$executeRaw`
+    WITH v AS (
+      SELECT p.id AS product_id,
+        count(pv.id)::int AS variant_count,
+        coalesce(bool_or(pv.stock > 0), false) AS in_stock,
+        (array_agg(pv.id ORDER BY (pv.stock > 0) DESC, pv.price, pv.position, pv.id)
+          FILTER (WHERE pv.id IS NOT NULL))[1] AS listing_variant_id,
+        (array_agg(pv.id ORDER BY pv.is_default DESC, pv.position, pv.id)
+          FILTER (WHERE pv.stock > 0))[1] AS default_variant_id
+      FROM products p
+      LEFT JOIN product_variants pv ON pv.product_id = p.id AND pv.deleted_at IS NULL
+      WHERE ${ids}::uuid[] IS NULL OR p.id = ANY(${ids}::uuid[])
+      GROUP BY p.id
+    ),
+    n AS (
+      SELECT v.*, lv.price AS listing_price, lv.compare_at_price AS listing_compare_at_price
+      FROM v LEFT JOIN product_variants lv ON lv.id = v.listing_variant_id
+    )
+    UPDATE products p SET
+      variant_count = n.variant_count,
+      in_stock = n.in_stock,
+      listing_price = n.listing_price,
+      listing_compare_at_price = n.listing_compare_at_price,
+      default_variant_id = n.default_variant_id
+    FROM n
+    WHERE p.id = n.product_id
+      AND (p.variant_count, p.in_stock, p.listing_price, p.listing_compare_at_price,
+           p.default_variant_id)
+        IS DISTINCT FROM (n.variant_count, n.in_stock, n.listing_price,
+           n.listing_compare_at_price, n.default_variant_id)`;
 }

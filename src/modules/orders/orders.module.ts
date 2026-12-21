@@ -1,10 +1,49 @@
 import { Module } from '@nestjs/common';
 
+import { CartModule } from '../cart/cart.module.js';
+import { CouponsModule } from '../coupons/coupons.service.js';
+import { LocationsModule } from '../locations/locations.module.js';
+import { OtpModule } from '../otp/otp.module.js';
+import { PricingModule } from '../pricing/pricing.service.js';
+import { SessionModule } from '../session/session.module.js';
+import { SettingsModule } from '../settings/settings.module.js';
+import { AccessTokensService } from './access-tokens.service.js';
+import { IdempotencyService } from './idempotency.service.js';
 import { OrderClaimsService } from './order-claims.service.js';
+import { OrderCreateService } from './order-create.service.js';
+import { OrderExpiryService } from './order-expiry.service.js';
 import { OrderPurchasesService } from './order-purchases.service.js';
+import { OrderReleaseService } from './order-release.service.js';
+import { MeOrdersController, OrdersController } from './orders.controller.js';
+import { OrdersQueryService } from './orders-query.service.js';
 
 @Module({
-  providers: [OrderClaimsService, OrderPurchasesService],
-  exports: [OrderClaimsService, OrderPurchasesService],
+  imports: [
+    CartModule,
+    CouponsModule,
+    LocationsModule,
+    OtpModule,
+    PricingModule,
+    SessionModule,
+    SettingsModule,
+  ],
+  controllers: [OrdersController, MeOrdersController],
+  providers: [
+    AccessTokensService,
+    IdempotencyService,
+    OrderClaimsService,
+    OrderCreateService,
+    OrderExpiryService,
+    OrderPurchasesService,
+    OrderReleaseService,
+    OrdersQueryService,
+  ],
+  exports: [
+    OrderClaimsService,
+    OrderPurchasesService,
+    OrderExpiryService,
+    OrderReleaseService,
+    AccessTokensService,
+  ],
 })
 export class OrdersModule {}

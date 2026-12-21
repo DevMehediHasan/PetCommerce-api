@@ -64,6 +64,7 @@ describe('loadEnv', () => {
     expect(() => loadEnv(production)).toThrow(/OTP_DEV_FIXED_CODE/);
     expect(() => loadEnv(production)).toThrow(/SMS_PROVIDER/);
     expect(() => loadEnv(production)).toThrow(/CAPTCHA_PROVIDER/);
+    expect(() => loadEnv(production)).toThrow(/PAYMENT_GATEWAY/);
   });
 
   it('turnstile needs its secret key', () => {
