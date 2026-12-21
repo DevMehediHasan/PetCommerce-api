@@ -145,7 +145,7 @@ describe('search', () => {
     expect((await api('/products?q=qqqqzz').expect(200)).body.total).toBe(0);
   });
 
-  it('finds Bangla text (product, category and tag words)', async () => {
+  it('finds Bangla text (product name and tag words)', async () => {
     const product = await prisma.product.findFirstOrThrow({
       where: { status: 'active' },
       orderBy: { slug: 'asc' },
