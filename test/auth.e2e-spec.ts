@@ -1,7 +1,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Redis } from 'ioredis';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { seedDemo } from '../prisma/seed/demo.js';
 import { API_PREFIX, createApp } from '../src/bootstrap.js';
@@ -513,6 +513,61 @@ describe('abuse guards', () => {
       expect(third.body.code).toBe('SERVICE_UNAVAILABLE');
     } finally {
       await limited.close();
+    }
+  });
+
+  it('turnstile: OTP request needs a valid captcha token, and each token works once', async () => {
+    const turnstile = testEnv({
+      RATE_LIMIT_GLOBAL_PER_MINUTE: '10000',
+      CAPTCHA_PROVIDER: 'turnstile',
+      TURNSTILE_SECRET_KEY: 'test-secret',
+    });
+    // Fake siteverify: known tokens pass once (Turnstile tokens are single use).
+    const fresh = new Set(['fresh-1', 'fresh-2']);
+    const realFetch = globalThis.fetch;
+    const isSiteverify = (input: string | URL | Request) =>
+      (typeof input === 'string' ? input : 'href' in input ? input.href : input.url).includes(
+        'challenges.cloudflare.com',
+      );
+    const siteverify = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (!isSiteverify(input)) return realFetch(input, init);
+      const token = (init?.body as URLSearchParams).get('response')!;
+      return new Response(JSON.stringify({ success: fresh.delete(token) }));
+    });
+    await flushRedis(turnstile);
+    const guarded = await createApp(turnstile, { clock });
+    await guarded.init();
+    try {
+      const b = await browser(guarded);
+      const phone = newPhone();
+      const missing = await b.post('/otp/request', { phone, purpose: 'login' }).expect(400);
+      expect(missing.body).toMatchObject({
+        code: 'CAPTCHA_REQUIRED',
+        message: 'Please complete the human verification.',
+      });
+      const bogus = await b
+        .post('/otp/request', { phone, purpose: 'login', captchaToken: 'forged' })
+        .expect(400);
+      expect(bogus.body).toMatchObject({
+        code: 'CAPTCHA_REQUIRED',
+        message: 'Verification failed, try again',
+      });
+
+      await b
+        .post('/otp/request', { phone, purpose: 'login', captchaToken: 'fresh-1' })
+        .expect(200);
+      // Same token again (another number, so no resend wait is involved): rejected.
+      const replay = await b
+        .post('/otp/request', { phone: newPhone(), purpose: 'login', captchaToken: 'fresh-1' })
+        .expect(400);
+      expect(replay.body.code).toBe('CAPTCHA_REQUIRED');
+      await b
+        .post('/otp/request', { phone: newPhone(), purpose: 'login', captchaToken: 'fresh-2' })
+        .expect(200);
+      expect(siteverify.mock.calls.filter(([input]) => isSiteverify(input))).toHaveLength(4);
+    } finally {
+      siteverify.mockRestore();
+      await guarded.close();
     }
   });
 

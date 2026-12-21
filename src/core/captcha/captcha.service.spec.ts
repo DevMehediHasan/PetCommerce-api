@@ -46,4 +46,20 @@ describe('CaptchaService', () => {
       message: 'Verification failed, try again',
     });
   });
+
+  it('verifyWhenEnforced: skipped with none (token optional), full check with turnstile', async () => {
+    const fetch = reply({ success: true });
+    await expect(service('none').verifyWhenEnforced(undefined, '1.2.3.4')).resolves.toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(
+      service('turnstile').verifyWhenEnforced(undefined, '1.2.3.4'),
+    ).rejects.toMatchObject({
+      code: 'CAPTCHA_REQUIRED',
+      message: 'Please complete the human verification.',
+    });
+    await expect(
+      service('turnstile').verifyWhenEnforced('token', '1.2.3.4'),
+    ).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });
