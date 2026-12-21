@@ -7,14 +7,19 @@ import { HealthModule } from './core/health/health.module.js';
 import { LoggerModule } from './core/logger/logger.module.js';
 import { PrismaModule } from './core/prisma/prisma.module.js';
 import { RedisModule } from './core/redis/redis.module.js';
+import { CaptchaModule } from './core/captcha/captcha.service.js';
 import { PublicCacheInterceptor } from './core/http/public-cache.js';
 import { SecurityModule } from './core/security/security.module.js';
 import { type Clock, ClockModule } from './core/time/clock.js';
+import { AuthModule } from './modules/auth/auth.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { ContentModule } from './modules/content/content.module.js';
+import { CustomersModule } from './modules/customers/customers.module.js';
 import { LocationsModule } from './modules/locations/locations.module.js';
+import { OtpModule } from './modules/otp/otp.module.js';
 import { ReviewsModule } from './modules/reviews/reviews.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
+import { SupportModule } from './modules/support/support.module.js';
 
 export interface AppOptions {
   /** Tests pin "now" (e.g. to the frontend mock's anchor date). */
@@ -35,12 +40,17 @@ export class AppModule {
         PrismaModule,
         RedisModule,
         SecurityModule,
+        CaptchaModule,
         HealthModule,
         SettingsModule,
         LocationsModule,
         CatalogModule,
         ReviewsModule,
         ContentModule,
+        OtpModule,
+        AuthModule,
+        CustomersModule,
+        SupportModule,
       ],
     };
   }

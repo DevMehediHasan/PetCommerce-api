@@ -20,6 +20,9 @@ function requiredTestEnv(name: 'DATABASE_URL_TEST' | 'REDIS_URL_TEST'): string {
 export const TEST_DATABASE_URL = requiredTestEnv('DATABASE_URL_TEST');
 export const TEST_REDIS_URL = requiredTestEnv('REDIS_URL_TEST');
 
+/** Every OTP in the e2e tests (OTP_DEV_FIXED_CODE). */
+export const TEST_OTP_CODE = '123456';
+
 /** Fixed fake key for the e2e tests (the real one lives in .env). */
 export const TEST_INTERNAL_API_KEY = 'test-internal-key-test-internal-key-0001';
 
@@ -33,6 +36,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     FRONTEND_ORIGIN: TEST_ORIGIN,
     HASH_PEPPER: 'test-pepper-test-pepper-test-pepper!!',
     INTERNAL_API_KEY: TEST_INTERNAL_API_KEY,
+    OTP_DEV_FIXED_CODE: TEST_OTP_CODE,
     COOKIE_SECURE: 'false',
     ...overrides,
   });

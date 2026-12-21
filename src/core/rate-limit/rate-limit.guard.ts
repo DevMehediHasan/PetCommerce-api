@@ -15,10 +15,18 @@ import {
 } from './rate-limit.decorator.js';
 import { RateLimitService } from './rate-limit.service.js';
 
+/** 503 while a fail-closed dependency (Redis for OTP/login limits) is unreachable. */
+export const serviceUnavailable = () =>
+  new AppException(
+    503,
+    ErrorCode.SERVICE_UNAVAILABLE,
+    'This is temporarily unavailable. Please try again in a few minutes.',
+  );
+
 /**
  * Global guard: a per-IP limit for every route plus any `@RateLimit()` policies. Fails OPEN when
- * Redis is down (logged) so an outage of the cache does not take the shop down; security-critical
- * limits (OTP, login) are enforced fail-closed in their services.
+ * Redis is down (logged) so an outage of the cache does not take the shop down, except policies
+ * marked `failClosed` (OTP, login), which answer 503.
  */
 @Injectable()
 export class RateLimitGuard implements CanActivate {
@@ -57,8 +65,14 @@ export class RateLimitGuard implements CanActivate {
       try {
         result = await this.limits.hit(policy.name, ip, policy.limit, policy.windowSeconds);
       } catch (error) {
+        if (policy.failClosed) {
+          this.logger.warn(
+            `Rate limit "${policy.name}" failed closed: ${(error as Error).message}`,
+          );
+          throw serviceUnavailable();
+        }
         this.logger.warn(`Rate limit skipped (Redis unavailable): ${(error as Error).message}`);
-        return true;
+        continue;
       }
       if (!result.allowed) {
         response.setHeader('Retry-After', String(result.resetSeconds));

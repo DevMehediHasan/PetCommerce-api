@@ -5,6 +5,12 @@ export interface RateLimitPolicy {
   name: string;
   limit: number;
   windowSeconds: number;
+  /**
+   * When Redis is unreachable: false (default) lets the request through (shop stays up);
+   * true answers 503 SERVICE_UNAVAILABLE — for OTP and login, where an unlimited window would
+   * open brute force / SMS abuse.
+   */
+  failClosed?: boolean;
 }
 
 export const RATE_LIMIT_KEY = 'rate-limit:policies';

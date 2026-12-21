@@ -1151,7 +1151,7 @@ model Faq {
 
 model ContactMessage {
   id        String         @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  /// Returned to the customer, e.g. "T-7K3M9Q".
+  /// Returned to the customer, e.g. "CS-7K3M9Q" (frontend mock format).
   ticketId  String         @unique @map("ticket_id")
   name      String
   phone     String?

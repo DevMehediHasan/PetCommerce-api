@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 
 import { RateLimitGuard } from '../rate-limit/rate-limit.guard.js';
@@ -10,6 +10,7 @@ import { CsrfGuard } from './csrf.guard.js';
  * Global request guards, in order: rate limit (cheapest rejection first), then CSRF.
  * Auth/permission guards are added per controller by the auth and admin modules.
  */
+@Global()
 @Module({
   controllers: [CsrfController],
   providers: [

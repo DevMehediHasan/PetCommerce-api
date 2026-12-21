@@ -42,4 +42,32 @@ describe('loadEnv', () => {
       /COOKIE_SECURE/,
     );
   });
+
+  it('OTP / SMS / captcha: development defaults, empty values are unset', () => {
+    const env = loadEnv({ ...valid, OTP_DEV_FIXED_CODE: '', TURNSTILE_SECRET_KEY: '' });
+    expect(env.OTP_DEV_FIXED_CODE).toBeUndefined();
+    expect(env.TURNSTILE_SECRET_KEY).toBeUndefined();
+    expect(env.SMS_PROVIDER).toBe('console');
+    expect(env.CAPTCHA_PROVIDER).toBe('none');
+    expect(env.SMS_DAILY_CAP).toBe(1000);
+    expect(loadEnv({ ...valid, OTP_DEV_FIXED_CODE: '123456' }).OTP_DEV_FIXED_CODE).toBe('123456');
+    expect(() => loadEnv({ ...valid, OTP_DEV_FIXED_CODE: '12345' })).toThrow(/OTP_DEV_FIXED_CODE/);
+  });
+
+  it('production forbids the fixed OTP, console SMS and no captcha', () => {
+    const production = { ...valid, NODE_ENV: 'production', OTP_DEV_FIXED_CODE: '123456' };
+    expect(() => loadEnv(production)).toThrow(/OTP_DEV_FIXED_CODE/);
+    expect(() => loadEnv(production)).toThrow(/SMS_PROVIDER/);
+    expect(() => loadEnv(production)).toThrow(/CAPTCHA_PROVIDER/);
+  });
+
+  it('turnstile needs its secret key', () => {
+    expect(() => loadEnv({ ...valid, CAPTCHA_PROVIDER: 'turnstile' })).toThrow(
+      /TURNSTILE_SECRET_KEY/,
+    );
+    expect(
+      loadEnv({ ...valid, CAPTCHA_PROVIDER: 'turnstile', TURNSTILE_SECRET_KEY: 's' })
+        .CAPTCHA_PROVIDER,
+    ).toBe('turnstile');
+  });
 });

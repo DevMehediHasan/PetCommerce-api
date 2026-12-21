@@ -13,6 +13,10 @@ const secret = (min: number) =>
   z.string().min(min, { error: `must be at least ${min} characters` });
 
 /** Express "trust proxy" setting: a hop count, or a comma-separated list of names/CIDRs. */
+/** Optional variable: an empty value (`NAME=` in .env) counts as unset. */
+const optionalVar = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+
 const trustProxy = z
   .string()
   .trim()
@@ -54,6 +58,17 @@ export const envSchema = z
      * every visitor's SSR request against the Next.js server's single IP.
      */
     INTERNAL_API_KEY: secret(32),
+
+    /** Where OTP codes go. "console" prints them (development/test only). */
+    SMS_PROVIDER: z.enum(['console']).default('console'),
+    /** Shop-wide SMS cap per Bangladesh calendar day (SMS-pumping guard). */
+    SMS_DAILY_CAP: z.coerce.number().int().positive().default(1000),
+    /** Fixed OTP code for development/test (e.g. 123456). Forbidden in production. */
+    OTP_DEV_FIXED_CODE: optionalVar(z.string().regex(/^\d{6}$/, { error: 'must be 6 digits' })),
+
+    /** "none" accepts any non-empty token (development); "turnstile" verifies with Cloudflare. */
+    CAPTCHA_PROVIDER: z.enum(['none', 'turnstile']).default('none'),
+    TURNSTILE_SECRET_KEY: optionalVar(z.string()),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.COOKIE_SECURE) {
@@ -61,6 +76,34 @@ export const envSchema = z
         code: 'custom',
         path: ['COOKIE_SECURE'],
         message: 'must be true in production',
+      });
+    }
+    if (env.NODE_ENV === 'production' && env.OTP_DEV_FIXED_CODE) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['OTP_DEV_FIXED_CODE'],
+        message: 'must not be set in production',
+      });
+    }
+    if (env.NODE_ENV === 'production' && env.SMS_PROVIDER === 'console') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMS_PROVIDER'],
+        message: 'console prints OTP codes; configure a real SMS gateway in production',
+      });
+    }
+    if (env.NODE_ENV === 'production' && env.CAPTCHA_PROVIDER === 'none') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CAPTCHA_PROVIDER'],
+        message: 'must be turnstile in production',
+      });
+    }
+    if (env.CAPTCHA_PROVIDER === 'turnstile' && !env.TURNSTILE_SECRET_KEY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TURNSTILE_SECRET_KEY'],
+        message: 'is required when CAPTCHA_PROVIDER=turnstile',
       });
     }
   });
