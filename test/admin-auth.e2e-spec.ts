@@ -253,7 +253,7 @@ describe('lockout', () => {
     });
   });
 
-  it('10 wrong logins at the same moment: every one is counted', async () => {
+  it('10 wrong logins at the same moment: none lost; the lock stops counting at 5', async () => {
     const admin = await makeAdmin('editor');
     const b = await browser(app);
     const results = await Promise.all(
@@ -261,27 +261,79 @@ describe('lockout', () => {
     );
     expect(results.every((r) => r.status === 401)).toBe(true);
     const row = await adminRow(admin.id);
-    expect(row.failedLoginCount).toBe(10);
-    expect(row.lockedUntil).not.toBeNull();
-    const failures = await prisma.auditLog.count({
+    expect(row.failedLoginCount).toBe(5);
+    expect(row.lockedUntil!.getTime()).toBe(nowMs + 15 * 60_000);
+    const failures = await prisma.auditLog.findMany({
       where: { entityId: admin.id, action: 'admin.login_failed' },
     });
-    expect(failures).toBe(10);
+    // Every attempt is recorded: 5 counted, 5 hit the lock.
+    expect(failures).toHaveLength(10);
+    expect(failures.filter((f) => (f.after as { whileLocked?: boolean }).whileLocked)).toHaveLength(
+      5,
+    );
   });
 
-  it('a lock revokes the admin’s live sessions', async () => {
+  it('full session keeps working while outsiders lock the account; new logins are refused', async () => {
     const admin = await makeAdmin('admin');
     const b = await fullLogin(admin);
+    const pending = await browser(app);
+    await login(pending, admin).expect(200); // a pre-2FA session
+    const outsider = await browser(app);
+    const attempts = await Promise.all(
+      Array.from({ length: 10 }, () => login(outsider, admin, 'Wrong-Password-2')),
+    );
+    expect(attempts.every((r) => r.status === 401)).toBe(true);
     await b.get('/admin/auth/sessions').expect(200);
-    for (let i = 0; i < 5; i++)
-      await login(await browser(app), admin, 'Wrong-Password-2').expect(401);
-    expect(errorOf(await b.get('/admin/auth/sessions'))).toEqual({
-      status: 401,
-      code: 'UNAUTHENTICATED',
-    });
+    await b.get('/admin/audit-logs').expect(200);
+    expect((await pending.post('/admin/auth/totp/verify', { code: nextCode(admin) })).status).toBe(
+      401,
+    );
+    expect((await login(await browser(app), admin)).body).toEqual(GENERIC);
     expect(
       await prisma.auditLog.count({ where: { entityId: admin.id, action: 'admin.locked' } }),
     ).toBe(1);
+  });
+
+  it('attempts during the lock do not extend it; afterwards the count starts from 0', async () => {
+    const admin = await makeAdmin('editor');
+    for (let i = 0; i < 5; i++)
+      await login(await browser(app), admin, 'Wrong-Password-3').expect(401);
+    const lockedUntil = (await adminRow(admin.id)).lockedUntil!.getTime();
+    nowMs += 10 * 60_000;
+    await login(await browser(app), admin, 'Wrong-Password-3').expect(401);
+    expect(await adminRow(admin.id)).toMatchObject({ failedLoginCount: 5 });
+    expect((await adminRow(admin.id)).lockedUntil!.getTime()).toBe(lockedUntil);
+    nowMs = lockedUntil + 1000;
+    await login(await browser(app), admin, 'Wrong-Password-3').expect(401);
+    expect(await adminRow(admin.id)).toMatchObject({ failedLoginCount: 1, lockedUntil: null });
+    for (let i = 0; i < 3; i++)
+      await login(await browser(app), admin, 'Wrong-Password-3').expect(401);
+    expect((await adminRow(admin.id)).lockedUntil).toBeNull();
+    await login(await browser(app), admin, 'Wrong-Password-3').expect(401);
+    expect((await adminRow(admin.id)).lockedUntil).not.toBeNull();
+  });
+
+  it('re-auth: 5 wrong → only THAT session ends + account locked; other full sessions stay', async () => {
+    const admin = await makeAdmin('admin');
+    const attacker = await fullLogin(admin); // e.g. an unattended browser
+    const other = await fullLogin(admin);
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const res = await attacker.post('/admin/auth/reauth', { password: 'guess', code: '000000' });
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 401]);
+    expect((await attacker.get('/admin/auth/sessions')).status).toBe(401);
+    await other.get('/admin/auth/sessions').expect(200);
+    expect((await login(await browser(app), admin)).body).toEqual(GENERIC);
+    // While locked, re-auth from the surviving session fails without counting or ending it.
+    const blocked = await other.post('/admin/auth/reauth', {
+      password: PASSWORD,
+      code: nextCode(admin),
+    });
+    expect(errorOf(blocked)).toEqual({ status: 400, code: 'INVALID_CREDENTIALS' });
+    await other.get('/admin/auth/sessions').expect(200);
+    expect((await adminRow(admin.id)).failedLoginCount).toBe(5);
   });
 });
 

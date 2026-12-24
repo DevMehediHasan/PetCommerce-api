@@ -174,6 +174,15 @@ export class AdminSessionService {
     return result.count;
   }
 
+  /** Sessions still before 2FA (a lock ends them; full sessions are left alone). */
+  async revokePreAuth(db: Db, adminId: string): Promise<number> {
+    const result = await db.adminSession.updateMany({
+      where: { adminUserId: adminId, revokedAt: null, mfaVerifiedAt: null },
+      data: { revokedAt: this.clock.now() },
+    });
+    return result.count;
+  }
+
   async markReauth(sessionId: string): Promise<void> {
     await this.prisma.adminSession.update({
       where: { id: sessionId },

@@ -52,7 +52,11 @@ export const loginFailed = () =>
 const wrongCode = () =>
   new AppException(400, ErrorCode.INVALID_TOTP_CODE, 'The code is incorrect or has expired.');
 const wrongReauth = () =>
-  new AppException(400, ErrorCode.INVALID_CREDENTIALS, 'The password or code is incorrect.');
+  new AppException(
+    400,
+    ErrorCode.INVALID_CREDENTIALS,
+    'The password or code is incorrect, or the account is temporarily locked. Try again later.',
+  );
 const conflict = (message: string) => new AppException(409, ErrorCode.CONFLICT, message);
 
 export interface AdminSessionView {
@@ -84,9 +88,12 @@ type FailureReason =
  * (or a recovery code) → full session. Every step that succeeds issues a NEW token.
  *
  * Lockout: failed_login_count on admin_users counts every wrong password, TOTP, recovery code and
- * re-auth (atomic increment, never lost under concurrency); only a 2FA pass resets it, so opening
- * a new login session does not reset the TOTP budget. From the 5th failure the account is locked
- * 15 minutes (each further failure re-locks) and all its sessions are revoked.
+ * re-auth (atomic, never lost under concurrency); only a 2FA pass resets it, so opening a new
+ * login session does not reset the TOTP budget. The 5th failure locks the account for 15 minutes:
+ * new logins and pre-2FA sessions end, FULL sessions stay (otherwise anyone knowing an admin's
+ * email could log them out at will). Attempts during the lock change nothing (no extension);
+ * after it the count starts again from 0. Re-auth failures that lock also end the session that
+ * made them.
  */
 @Injectable()
 export class AdminAuthService {
@@ -350,8 +357,9 @@ export class AdminAuthService {
         return true;
       }));
     if (!ok) {
-      const locked = await this.recordFailure(admin.id, 'reauth', actor);
-      if (locked) {
+      const failure = await this.recordFailure(admin.id, 'reauth', actor, principal.sessionId);
+      if (failure.lockedNow) {
+        // This session made the 5th failure: it ends; the admin's other sessions stay.
         this.sessions.clearCookie(response);
         throw loginFailed();
       }
@@ -529,13 +537,22 @@ export class AdminAuthService {
     return verifyTotp(secret, code, now, admin.totpLastUsedStep);
   }
 
-  /** The admin of a session; a lock or disable since the request began ends it. */
+  /**
+   * The admin of a session. Disabled since the request began → every session ends. Locked → a
+   * pre-2FA session ends (login is blocked); a full session continues (re-auth simply fails
+   * while locked, without counting).
+   */
   private async adminOrFail(principal: AdminPrincipal, response: Response): Promise<AdminUser> {
     const admin = await this.prisma.adminUser.findUniqueOrThrow({
       where: { id: principal.adminId },
     });
-    if (!admin.isActive || this.isLocked(admin, this.clock.now())) {
+    if (!admin.isActive) {
       await this.sessions.revokeAll(this.prisma, admin.id);
+      this.sessions.clearCookie(response);
+      throw loginFailed();
+    }
+    if (principal.stage !== 'active' && this.isLocked(admin, this.clock.now())) {
+      await this.sessions.revoke(this.prisma, principal.sessionId);
       this.sessions.clearCookie(response);
       throw loginFailed();
     }
@@ -621,7 +638,8 @@ export class AdminAuthService {
     actor: AuditActor,
     response: Response,
   ): Promise<never> {
-    if (await this.recordFailure(adminId, reason, actor)) {
+    if ((await this.recordFailure(adminId, reason, actor)).locked) {
+      // Pre-2FA sessions end with the lock (this one included).
       this.sessions.clearCookie(response);
       throw loginFailed();
     }
@@ -629,43 +647,61 @@ export class AdminAuthService {
   }
 
   /**
-   * One failure, atomically (UPDATE … + 1: concurrent failures are all counted). Returns whether
-   * the account is locked now; locking revokes every session of the admin.
+   * One failure, atomically: the row update serializes concurrent failures, so none is lost.
+   * While locked nothing changes (no count, no extension); a lock that has run out restarts the
+   * count at 1. The failure that reaches the limit sets the lock and ends the pre-2FA sessions
+   * (plus `endSessionId`, the re-auth session that failed). Full sessions are not touched.
    */
   private async recordFailure(
     adminId: string,
     reason: FailureReason,
     actor: AuditActor,
-  ): Promise<boolean> {
+    endSessionId?: string,
+  ): Promise<{ locked: boolean; lockedNow: boolean }> {
     const now = this.clock.now();
     const lockUntil = new Date(now.getTime() + ADMIN_LOCKOUT.lockMs);
     return this.prisma.$transaction(async (tx) => {
+      // SET expressions see the OLD row: a non-null locked_until here is an expired lock.
       const [row] = await tx.$queryRaw<Array<{ count: number; locked: boolean }>>`
         UPDATE admin_users
-        SET failed_login_count = failed_login_count + 1,
-            locked_until = CASE WHEN failed_login_count + 1 >= ${ADMIN_LOCKOUT.failures}
-                                THEN ${lockUntil} ELSE locked_until END,
+        SET failed_login_count = CASE WHEN locked_until IS NOT NULL THEN 1
+                                      ELSE failed_login_count + 1 END,
+            locked_until = CASE WHEN locked_until IS NULL
+                                     AND failed_login_count + 1 >= ${ADMIN_LOCKOUT.failures}
+                                THEN ${lockUntil}::timestamptz ELSE NULL END,
             updated_at = ${now}
-        WHERE id = ${adminId}::uuid
-        RETURNING failed_login_count AS count,
-                  (failed_login_count >= ${ADMIN_LOCKOUT.failures}) AS locked`;
-      const locked = row?.locked ?? false;
+        WHERE id = ${adminId}::uuid AND (locked_until IS NULL OR locked_until <= ${now})
+        RETURNING failed_login_count AS count, locked_until IS NOT NULL AS locked`;
+      if (!row) {
+        // Already locked: recorded, nothing else changes.
+        await this.audit.record(tx, actor, {
+          action: 'admin.login_failed',
+          entityType: 'admin_user',
+          entityId: adminId,
+          after: { reason, whileLocked: true },
+        });
+        return { locked: true, lockedNow: false };
+      }
       await this.audit.record(tx, actor, {
         action: 'admin.login_failed',
         entityType: 'admin_user',
         entityId: adminId,
-        after: { reason, failedCount: row?.count ?? null },
+        after: { reason, failedCount: row.count },
       });
-      if (locked) {
-        const revoked = await this.sessions.revokeAll(tx, adminId);
-        await this.audit.record(tx, actor, {
-          action: 'admin.locked',
-          entityType: 'admin_user',
-          entityId: adminId,
-          after: { lockedUntil: lockUntil.toISOString(), revokedSessions: revoked },
-        });
-      }
-      return locked;
+      if (!row.locked) return { locked: false, lockedNow: false };
+      const revoked = await this.sessions.revokePreAuth(tx, adminId);
+      if (endSessionId) await this.sessions.revoke(tx, endSessionId);
+      await this.audit.record(tx, actor, {
+        action: 'admin.locked',
+        entityType: 'admin_user',
+        entityId: adminId,
+        after: {
+          lockedUntil: lockUntil.toISOString(),
+          revokedPreAuthSessions: revoked,
+          ...(endSessionId ? { endedSessionId: endSessionId } : {}),
+        },
+      });
+      return { locked: true, lockedNow: true };
     });
   }
 
