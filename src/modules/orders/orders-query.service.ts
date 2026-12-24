@@ -17,7 +17,7 @@ import { RateLimitService } from '../../core/rate-limit/rate-limit.service.js';
 import { serviceUnavailable } from '../../core/rate-limit/rate-limit.guard.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AccessTokensService } from './access-tokens.service.js';
-import { ORDER_INCLUDE, toOrder, toSummary, toTracking } from './order-mappers.js';
+import { ORDER_INCLUDE, type OrderRow, toOrder, toSummary, toTracking } from './order-mappers.js';
 import { OrderReleaseService } from './order-release.service.js';
 import { customerCanCancel } from './order-state.js';
 
@@ -124,6 +124,26 @@ export class OrdersQueryService {
       take: pageSize,
     });
     return { items: rows.map(toSummary), page, pageSize, total };
+  }
+
+  /** The customer's own order row (pay endpoint); someone else's order is "not found". */
+  async ownRow(user: User, orderNumber: string): Promise<OrderRow> {
+    const row = await this.prisma.order.findFirst({
+      where: { AND: [{ orderNumber: orderNumber.trim().toUpperCase() }, ownedBy(user)] },
+      include: ORDER_INCLUDE,
+    });
+    if (!row) throw orderNotFound();
+    return row;
+  }
+
+  /** The order an access token opens (payment retry). */
+  async rowByAccessToken(token: unknown): Promise<OrderRow> {
+    const orderId = await this.tokens.resolve(token);
+    const row = orderId
+      ? await this.prisma.order.findUnique({ where: { id: orderId }, include: ORDER_INCLUDE })
+      : null;
+    if (!row) throw orderNotFound('Order not found or the link has expired.');
+    return row;
   }
 
   /** GET /me/orders/:orderNumber — someone else's order is "not found". */

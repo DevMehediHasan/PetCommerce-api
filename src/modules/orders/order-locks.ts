@@ -8,6 +8,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
  *   0. the idempotency_keys row (FOR UPDATE)     — claim / replay (replay then locks 2)
  *   1. advisory locks (lockKeys: all keys of the transaction, sorted)
  *   2. the order row (SELECT … FOR UPDATE)        — cancel, expiry, payment settle
+ *   2b. that order's payments row (FOR UPDATE)   — payment settle (after its order row)
  *   3. product_variants rows, by variant id ASC  — stock deduct / return
  *   4. the coupons row                            — used_count claim / release
  *   5. products rows, by product id ASC          — recomputeProductAggregates(…, { only: 'stock' })

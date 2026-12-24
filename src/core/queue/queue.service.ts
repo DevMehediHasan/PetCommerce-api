@@ -86,6 +86,15 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Removes a waiting/delayed job. Never throws (the job re-checks its work anyway). */
+  async remove(queueName: string, jobId: string): Promise<void> {
+    try {
+      await this.queue(queueName).remove(jobId);
+    } catch (error) {
+      this.logError(error as Error);
+    }
+  }
+
   /** Starts a worker for the queue (no-op unless JOBS_ENABLED). */
   process(queueName: string, processor: Processor, concurrency = 4): void {
     if (!this.workersEnabled) return;

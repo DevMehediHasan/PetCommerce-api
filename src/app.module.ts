@@ -23,6 +23,7 @@ import { LocationsModule } from './modules/locations/locations.module.js';
 import { MediaModule } from './modules/media/media.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
 import { OtpModule } from './modules/otp/otp.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PetsModule } from './modules/pets/pets.module.js';
 import { ReviewsModule } from './modules/reviews/reviews.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
@@ -65,6 +66,7 @@ export class AppModule {
         PetsModule,
         CartModule,
         OrdersModule,
+        PaymentsModule.forRoot(env),
       ],
     };
   }

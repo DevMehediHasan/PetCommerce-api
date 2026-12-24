@@ -65,6 +65,17 @@ describe('loadEnv', () => {
     expect(() => loadEnv(production)).toThrow(/SMS_PROVIDER/);
     expect(() => loadEnv(production)).toThrow(/CAPTCHA_PROVIDER/);
     expect(() => loadEnv(production)).toThrow(/PAYMENT_GATEWAY/);
+    expect(() => loadEnv(production)).toThrow(/PUBLIC_API_URL/);
+    expect(() => loadEnv({ ...production, PUBLIC_API_URL: 'http://shop.example/api/v1' })).toThrow(
+      /PUBLIC_API_URL/,
+    );
+  });
+
+  it('PUBLIC_API_URL is optional outside production; a trailing slash is dropped', () => {
+    expect(loadEnv(valid).PUBLIC_API_URL).toBeUndefined();
+    expect(
+      loadEnv({ ...valid, PUBLIC_API_URL: 'https://shop.example/api/v1/' }).PUBLIC_API_URL,
+    ).toBe('https://shop.example/api/v1');
   });
 
   it('turnstile needs its secret key', () => {

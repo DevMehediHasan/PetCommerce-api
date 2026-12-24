@@ -26,6 +26,10 @@ import { CouponsService } from '../coupons/coupons.service.js';
 import { type AreaPath, LocationsService } from '../locations/locations.service.js';
 import { OtpService, type VerificationClaim } from '../otp/otp.service.js';
 import type { PricingResult } from '../pricing/pricing.service.js';
+import {
+  type OpenedSession,
+  PaymentSessionsService,
+} from '../payments/payment-sessions.service.js';
 import { PricingService } from '../pricing/pricing.service.js';
 import { SettingsService } from '../settings/settings.service.js';
 import { AccessTokensService } from './access-tokens.service.js';
@@ -39,7 +43,7 @@ import { OrderExpiryService } from './order-expiry.service.js';
 import { lockKeys, sortedUnique } from './order-locks.js';
 import { ORDER_INCLUDE, toOrder } from './order-mappers.js';
 import { OrderReleaseService } from './order-release.service.js';
-import { createPaymentSession } from './payment-sessions.js';
+import { OrderPaymentsService } from './order-payments.service.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -85,6 +89,12 @@ const cartChanged = (details: Record<string, unknown>) =>
     details,
   );
 
+interface Replayed {
+  orderId: string;
+  accessToken: string;
+  opened: OpenedSession | null;
+}
+
 export interface OrderContext {
   user: User | null;
   request: Request;
@@ -113,6 +123,8 @@ export class OrderCreateService {
     private readonly release: OrderReleaseService,
     private readonly expiry: OrderExpiryService,
     private readonly cart: CartService,
+    private readonly sessions: PaymentSessionsService,
+    private readonly orderPayments: OrderPaymentsService,
     @InjectEnv() private readonly env: Env,
     @InjectClock() private readonly clock: Clock,
   ) {}
@@ -143,7 +155,7 @@ export class OrderCreateService {
       fingerprintOf(fingerprintBody),
       (tx, orderId) => this.replay(tx, orderId),
     );
-    if (claim.kind === 'replayed') return claim.result;
+    if (claim.kind === 'replayed') return this.finishReplay(claim.result);
 
     try {
       return await this.place(claim, body, context);
@@ -153,34 +165,49 @@ export class OrderCreateService {
     }
   }
 
-  /** Replay of a completed key: new access token; an unpaid online order gets a new session. */
-  private async replay(tx: Tx, orderId: string): Promise<CreateOrderResponse | null> {
+  /**
+   * Replay of a completed key (under the key's row lock): new access token; an unpaid online
+   * order gets a new session row (the gateway is asked after the commit, finishReplay).
+   */
+  private async replay(tx: Tx, orderId: string): Promise<Replayed | null> {
     const order = await this.release.lockOrder(tx, { id: orderId });
     if (!order || order.status === 'cancelled') return null;
     const now = this.clock.now();
     const accessToken = await this.tokens.mint(tx, order.id);
-    let payment: CreateOrderResponse['payment'] = null;
+    let opened: OpenedSession | null = null;
     if (
       order.paymentMethod !== 'cod' &&
       order.paymentStatus !== 'paid' &&
       order.status === 'pending'
     ) {
-      payment = await createPaymentSession(
-        tx,
-        { ...order, paymentMethod: order.paymentMethod },
-        this.env.PAYMENT_GATEWAY,
-        now,
-      );
-      await tx.order.update({
-        where: { id: order.id },
-        data: { paymentStatus: 'pending', updatedAt: now },
-      });
+      opened = await this.sessions.open(tx, { ...order, paymentMethod: order.paymentMethod }, now);
+      await this.orderPayments.setPending(tx, order.id, now);
     }
-    const fresh = await tx.order.findUniqueOrThrow({
-      where: { id: order.id },
+    return { orderId: order.id, accessToken, opened };
+  }
+
+  private async finishReplay({ orderId, accessToken, opened }: Replayed) {
+    const payment = opened ? await this.startPayment(orderId, opened, accessToken) : null;
+    const row = await this.prisma.order.findUniqueOrThrow({
+      where: { id: orderId },
       include: ORDER_INCLUDE,
     });
-    return { order: toOrder(fresh), accessToken, payment };
+    return { order: toOrder(row), accessToken, payment };
+  }
+
+  /**
+   * Outside every transaction: the gateway call. If it fails the order stays and the customer
+   * is sent to the payment-failed page (with the access token) to retry.
+   */
+  private async startPayment(orderId: string, opened: OpenedSession, accessToken: string) {
+    const row = await this.prisma.order.findUniqueOrThrow({
+      where: { id: orderId },
+      include: ORDER_INCLUDE,
+    });
+    return (
+      (await this.orderPayments.start(opened, row)) ??
+      this.orderPayments.failedPageSession(opened, accessToken)
+    );
   }
 
   private async place(
@@ -259,7 +286,14 @@ export class OrderCreateService {
         .consumeVerification(otpClaim)
         .catch((error: Error) => this.logger.warn(`OTP token not used up: ${error.message}`));
     }
-    if (result.paymentDueAt) await this.expiry.schedule(result.order.id, result.paymentDueAt);
+    if (result.paymentDueAt) await this.expiry.schedule(result.orderId, result.paymentDueAt);
+    const payment = result.opened
+      ? await this.startPayment(result.orderId, result.opened, result.accessToken)
+      : null;
+    const row = await this.prisma.order.findUniqueOrThrow({
+      where: { id: result.orderId },
+      include: ORDER_INCLUDE,
+    });
     if (!online && body.source === 'cart' && user) {
       await this.cart
         .removeOrdered(
@@ -268,7 +302,7 @@ export class OrderCreateService {
         )
         .catch((error: Error) => this.logger.warn(`Saved cart not updated: ${error.message}`));
     }
-    return { order: result.order, accessToken: result.accessToken, payment: result.payment };
+    return { order: toOrder(row), accessToken: result.accessToken, payment };
   }
 
   /** Pricing preview + the order transaction. Throws on every business error (nothing kept). */
@@ -459,15 +493,10 @@ export class OrderCreateService {
         });
       }
       const accessToken = await this.tokens.mint(tx, order.id);
-      const payment =
+      const opened =
         body.paymentMethod === 'cod'
           ? null
-          : await createPaymentSession(
-              tx,
-              { ...order, paymentMethod: body.paymentMethod },
-              this.env.PAYMENT_GATEWAY,
-              now,
-            );
+          : await this.sessions.open(tx, { ...order, paymentMethod: body.paymentMethod }, now);
 
       // f. Product stock columns (only rows whose values change are written).
       await recomputeProductAggregates(tx, sortedUnique(lines.map((l) => l.productId)), {
@@ -477,11 +506,7 @@ export class OrderCreateService {
       // g. The key now answers with this order.
       await this.idempotency.complete(tx, claim, order.id);
 
-      const full = await tx.order.findUniqueOrThrow({
-        where: { id: order.id },
-        include: ORDER_INCLUDE,
-      });
-      return { order: toOrder(full), accessToken, payment, paymentDueAt };
+      return { orderId: order.id, accessToken, opened, paymentDueAt };
     });
 
     return { result, lines };

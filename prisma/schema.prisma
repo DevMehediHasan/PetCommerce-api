@@ -925,22 +925,30 @@ model IdempotencyKey {
 // ─── Payments ────────────────────────────────────────────────────────────────────────────
 
 model Payment {
-  id           String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  orderId      String               @map("order_id") @db.Uuid
-  method       PaymentMethod
-  gateway      String
-  sessionId    String               @unique @map("session_id")
-  amount       Int
-  currency     String               @default("BDT") @db.Char(3)
-  status       PaymentSessionStatus @default(pending)
-  gatewayTxnId String?              @unique @map("gateway_txn_id")
-  expiresAt    DateTime?            @map("expires_at") @db.Timestamptz(3)
-  paidAt       DateTime?            @map("paid_at") @db.Timestamptz(3)
-  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
-  order        Order                @relation(fields: [orderId], references: [id])
-  events       PaymentEvent[]
-  refunds      Refund[]
+  id               String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orderId          String               @map("order_id") @db.Uuid
+  method           PaymentMethod
+  gateway          String
+  sessionId        String               @unique @map("session_id")
+  amount           Int
+  currency         String               @default("BDT") @db.Char(3)
+  status           PaymentSessionStatus @default(pending)
+  gatewayTxnId     String?              @unique @map("gateway_txn_id")
+  /// The gateway's own id for the session (bKash paymentID, SSLCommerz sessionkey).
+  gatewayRef       String?              @map("gateway_ref")
+  /// What the gateway's server-side verify says was actually captured (refund ceiling).
+  capturedAmount   Int?                 @map("captured_amount")
+  capturedCurrency String?              @map("captured_currency") @db.Char(3)
+  /// Staff only: why this payment needs manual review (txn_conflict, amount_mismatch,
+  /// currency_mismatch, session_mismatch, duplicate_payment, late_payment). NEVER in customer APIs.
+  reviewReason     String?              @map("review_reason")
+  expiresAt        DateTime?            @map("expires_at") @db.Timestamptz(3)
+  paidAt           DateTime?            @map("paid_at") @db.Timestamptz(3)
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  order            Order                @relation(fields: [orderId], references: [id])
+  events           PaymentEvent[]
+  refunds          Refund[]
 
   @@index([orderId])
   @@map("payments")

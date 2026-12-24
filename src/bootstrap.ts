@@ -12,7 +12,9 @@ import { AllExceptionsFilter } from './core/errors/exception.filter.js';
 import { validationException } from './core/errors/validation.js';
 import { csrfCookieMiddleware, CSRF_HEADER } from './core/security/csrf.js';
 
-export const API_PREFIX = 'api/v1';
+import { API_PREFIX } from './core/http/api-prefix.js';
+
+export { API_PREFIX };
 /** Routes served without API_PREFIX (internal only; see setGlobalPrefix below). */
 export const HEALTH_PATHS = ['health', 'health/ready'] as const;
 

@@ -96,6 +96,12 @@ export const envSchema = z
 
     /** Online payment gateway. "mock" = dev-only simulated gateway page (refused in production). */
     PAYMENT_GATEWAY: z.enum(['mock']).default('mock'),
+    /**
+     * Public base URL of this API including /api/v1 (e.g. https://shop.example/api/v1): the
+     * gateway's IPN and return URLs are built from it. Required in production; without it
+     * (development) the URLs are relative, which is enough for the mock gateway.
+     */
+    PUBLIC_API_URL: optionalVar(z.url().transform((value) => value.replace(/\/+$/, ''))),
     /** Run background job workers (order expiry, sweeps) in this process. */
     JOBS_ENABLED: optionalVar(bool).transform((value) => value ?? true),
   })
@@ -126,6 +132,13 @@ export const envSchema = z
         code: 'custom',
         path: ['PAYMENT_GATEWAY'],
         message: 'mock takes no real money; configure a real gateway in production',
+      });
+    }
+    if (env.NODE_ENV === 'production' && !env.PUBLIC_API_URL?.startsWith('https://')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PUBLIC_API_URL'],
+        message: 'is required in production (https, e.g. https://shop.example/api/v1)',
       });
     }
     if (env.NODE_ENV === 'production' && env.CAPTCHA_PROVIDER === 'none') {

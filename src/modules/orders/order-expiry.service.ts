@@ -67,6 +67,11 @@ export class OrderExpiryService implements OnModuleInit {
     }
   }
 
+  /** The order got paid: its expiry job is no longer needed (expire() would skip it anyway). */
+  async unschedule(orderId: string): Promise<void> {
+    await this.queue.remove(ORDERS_QUEUE, `expire-${orderId}`);
+  }
+
   /** true when the order was cancelled now. */
   async expire(orderId: string): Promise<boolean> {
     return this.release.transaction(async (tx) => {
