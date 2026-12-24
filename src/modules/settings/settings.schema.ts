@@ -21,6 +21,8 @@ export const settingsSchemas = {
     paymentExpiryMinutes: z.number().int().positive(),
     /** Hoarding guard. Internal: never in GET /settings/public. */
     maxUnpaidOnlineOrders: z.number().int().positive(),
+    /** Hoarding guard: pending (unconfirmed) COD orders per phone / per account. Internal. */
+    maxPendingCodOrders: z.number().int().positive(),
   }),
   catalog: z.object({
     lowStockThreshold: z.number().int().min(0),

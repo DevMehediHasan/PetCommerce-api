@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 import { AppException } from '../errors/app-exception.js';
 import { ErrorCode } from '../errors/error-codes.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { JobHeartbeat } from '../queue/job-heartbeat.js';
 import { SkipGlobalRateLimit } from '../rate-limit/rate-limit.decorator.js';
 import { InjectRedis } from '../redis/redis.module.js';
 
@@ -26,6 +27,7 @@ export class HealthController {
   constructor(
     private readonly prisma: PrismaService,
     @InjectRedis() private readonly redis: Redis,
+    private readonly heartbeat: JobHeartbeat,
   ) {}
 
   /** Liveness: the process is up (no dependencies checked). */
@@ -34,9 +36,16 @@ export class HealthController {
     return { status: 'ok' };
   }
 
-  /** Readiness: database and Redis reachable. 503 SERVICE_UNAVAILABLE otherwise. */
+  /**
+   * Readiness: database and Redis reachable, 503 SERVICE_UNAVAILABLE otherwise. `jobs` shows the
+   * last run of each periodic job (any instance); informational only, never fails readiness.
+   */
   @Get('ready')
-  async ready(): Promise<{ status: 'ok'; checks: Record<string, CheckStatus> }> {
+  async ready(): Promise<{
+    status: 'ok';
+    checks: Record<string, CheckStatus>;
+    jobs: Record<string, { lastRunAt: string }>;
+  }> {
     const [database, redis] = await Promise.all([
       withTimeout(this.prisma.$queryRaw`SELECT 1`).then(
         () => 'up' as const,
@@ -51,6 +60,10 @@ export class HealthController {
     if (database === 'down' || redis === 'down') {
       throw new AppException(503, ErrorCode.SERVICE_UNAVAILABLE, 'Service not ready.', { checks });
     }
-    return { status: 'ok', checks };
+    const lastRuns = await withTimeout(this.heartbeat.lastRuns()).catch(() => ({}));
+    const jobs = Object.fromEntries(
+      Object.entries(lastRuns).map(([job, lastRunAt]) => [job, { lastRunAt }]),
+    );
+    return { status: 'ok', checks, jobs };
   }
 }

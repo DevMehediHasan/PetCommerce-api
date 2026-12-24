@@ -35,6 +35,8 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     paymentExpiryMinutes: 30,
     /** Hoarding guard: unpaid pending online orders allowed per phone and per user. */
     maxUnpaidOnlineOrders: 2,
+    /** Hoarding guard: pending (not yet confirmed) COD orders allowed per phone and per user. */
+    maxPendingCodOrders: 3,
   },
   catalog: {
     lowStockThreshold: siteConfig.catalog.lowStockThreshold,

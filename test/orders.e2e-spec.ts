@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Redis } from 'ioredis';
@@ -15,16 +16,17 @@ import type {
   Paginated,
 } from '../src/contract/types/index.js';
 import { createApp } from '../src/bootstrap.js';
-import type { PrismaClient } from '../src/generated/prisma/client.js';
+import type { Prisma, PrismaClient } from '../src/generated/prisma/client.js';
 import {
   fingerprintOf,
   IDEMPOTENCY_LOCK_SECONDS,
   IdempotencyService,
 } from '../src/modules/orders/idempotency.service.js';
 import { createOrderSchema } from '../src/modules/orders/order-create.service.js';
-import { OrderExpiryService } from '../src/modules/orders/order-expiry.service.js';
+import { OrderExpiryService, SWEEP_JOB } from '../src/modules/orders/order-expiry.service.js';
 import { type Browser, browser, newCustomer } from './helpers/customer.js';
 import { createTestPrisma, truncateAll } from './helpers/db.js';
+import request from 'supertest';
 import { TEST_OTP_CODE, testEnv } from './helpers/test-env.js';
 
 const START = Date.parse('2026-12-21T06:00:00.000Z');
@@ -103,6 +105,15 @@ const tally = (responses: Response[]) => {
   return out;
 };
 
+/** Sets orders.maxPendingCodOrders (read on every order). */
+async function setCodLimit(limit: number) {
+  const row = await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } });
+  await prisma.setting.update({
+    where: { key: 'orders' },
+    data: { value: { ...(row.value as object), maxPendingCodOrders: limit } },
+  });
+}
+
 /** Prints a concurrency outcome when ORDERS_REPORT=1 (for the phase summary). */
 const report = (name: string, value: unknown) => {
   if (process.env.ORDERS_REPORT) {
@@ -118,6 +129,10 @@ beforeAll(async () => {
   await redis.flushdb();
   app = await createApp(env, { clock });
   await app.init();
+  // seed:base default is 3; most tests place many COD orders per customer (the limit has its own test).
+  const orders = await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } });
+  expect((orders.value as { maxPendingCodOrders: number }).maxPendingCodOrders).toBe(3);
+  await setCodLimit(1000);
 
   const area = (zone: 'inside_dhaka' | 'outside_dhaka') =>
     prisma.area.findFirstOrThrow({
@@ -619,6 +634,39 @@ describe('staff and fraud fields never reach customers', () => {
   });
 });
 
+describe('migration 20261224090000_settings_max_pending_cod_orders', () => {
+  it('adds maxPendingCodOrders = 3 to an existing orders row, never overwrites an admin value', async () => {
+    const sql = readFileSync(
+      'prisma/migrations/20261224090000_settings_max_pending_cod_orders/migration.sql',
+      'utf8',
+    );
+    const row = await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } });
+    const original = row.value as Prisma.JsonObject;
+    try {
+      const { maxPendingCodOrders: _drop, ...withoutKey } = original;
+      await prisma.setting.update({ where: { key: 'orders' }, data: { value: withoutKey } });
+      await prisma.$executeRawUnsafe(sql);
+      const migrated = (await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } }))
+        .value as Record<string, unknown>;
+      expect(migrated).toEqual({ ...withoutKey, maxPendingCodOrders: 3 });
+
+      await prisma.setting.update({
+        where: { key: 'orders' },
+        data: { value: { ...withoutKey, maxPendingCodOrders: 7 } },
+      });
+      await prisma.$executeRawUnsafe(sql);
+      const kept = (await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } }))
+        .value as Record<string, unknown>;
+      expect(kept.maxPendingCodOrders).toBe(7);
+    } finally {
+      await prisma.setting.update({
+        where: { key: 'orders' },
+        data: { value: original },
+      });
+    }
+  });
+});
+
 /* ─── Access, tracking ──────────────────────────────────────────────────── */
 
 describe('access token and tracking', () => {
@@ -844,6 +892,25 @@ describe('unpaid online order expiry', () => {
 });
 
 describe('expiry sweep (the safety net when a delayed job is lost)', () => {
+  it('/health/ready shows the last sweep time; an old one does not make it unready', async () => {
+    const server = app.getHttpServer();
+    const none = await request(server).get('/health/ready').expect(200);
+    expect(none.body).toEqual({ status: 'ok', checks: { database: 'up', redis: 'up' }, jobs: {} });
+    nowMs = START + 5 * 60_000;
+    await app.get(OrderExpiryService).sweep();
+    const fresh = await request(server).get('/health/ready').expect(200);
+    expect(fresh.body).toMatchObject({
+      status: 'ok',
+      jobs: { [SWEEP_JOB]: { lastRunAt: new Date(START + 5 * 60_000).toISOString() } },
+    });
+    await redis.hset('jobs:last-run', SWEEP_JOB, '2020-01-01T00:00:00.000Z');
+    const stale = await request(server).get('/health/ready').expect(200);
+    expect(stale.body).toMatchObject({
+      status: 'ok',
+      jobs: { [SWEEP_JOB]: { lastRunAt: '2020-01-01T00:00:00.000Z' } },
+    });
+  });
+
   it('expires overdue unpaid orders whose job never ran; paid and cancelled orders untouched', async () => {
     // Job workers are off in this suite (JOBS_ENABLED=false): no delayed job ever runs.
     const { b, phone } = await customer();
@@ -1234,6 +1301,76 @@ describe('concurrency', () => {
     const row = await prisma.idempotencyKey.findFirstOrThrow({ where: { key } });
     expect(row).toMatchObject({ status: 'completed', orderId: taken.order.id });
     expect(await prisma.order.count({ where: { items: { some: { variantId: v.id } } } })).toBe(1);
+  });
+
+  it('pending COD limit 3: 5 parallel → 3 created, 2 TOO_MANY_PENDING_ORDERS; cancel or confirm frees a slot', async () => {
+    await setCodLimit(3);
+    try {
+      const { b, phone } = await customer();
+      const v = await variant(100);
+      const cod = () => place(b, orderBody(phone, [{ variantId: v.id, quantity: 1 }]));
+      const responses = await Promise.all(Array.from({ length: 5 }, cod));
+      const counts = tally(responses);
+      expect(counts).toEqual({ '201': 3, '409 TOO_MANY_PENDING_ORDERS': 2 });
+      expect(responses.find((r) => r.status === 409)!.body).toEqual({
+        code: 'TOO_MANY_PENDING_ORDERS',
+        message:
+          'You already have several orders waiting for confirmation. Please wait until we confirm them, or cancel one, before placing a new order.',
+      });
+      expect(await stockOf(v.id)).toBe(97);
+      const placed = responses.filter((r) => r.status === 201).map((r) => created(r).order);
+
+      // Online orders are not counted against (nor blocked by) the COD limit.
+      await place(
+        b,
+        orderBody(phone, [{ variantId: v.id, quantity: 1 }], { paymentMethod: 'bkash' }),
+      ).expect(201);
+
+      // A guest checkout with the same phone counts too; the rejected OTP claim is released …
+      const guest = await browser(app);
+      const token = await checkoutToken(guest, phone);
+      const guestBody = orderBody(phone, [{ variantId: v.id, quantity: 1 }], {
+        phoneVerificationToken: token,
+      });
+      expect(errorCode(await place(guest, guestBody).expect(409))).toBe('TOO_MANY_PENDING_ORDERS');
+
+      // … so after a cancel the same token places the order.
+      await b.post(`/me/orders/${placed[0]!.orderNumber}/cancel`).expect(200);
+      await place(guest, guestBody).expect(201);
+      expect(errorCode(await cod().expect(409))).toBe('TOO_MANY_PENDING_ORDERS');
+
+      // Confirmed (and later) orders do not count.
+      await prisma.order.update({ where: { id: placed[1]!.id }, data: { status: 'confirmed' } });
+      await cod().expect(201);
+      expect(errorCode(await cod().expect(409))).toBe('TOO_MANY_PENDING_ORDERS');
+      report('pending COD ×5, limit 3', counts);
+    } finally {
+      await setCodLimit(1000);
+    }
+  });
+
+  it('pending COD limit counts per account across phones', async () => {
+    await setCodLimit(2);
+    try {
+      const { b, phone } = await customer();
+      const v = await variant(100);
+      await place(b, orderBody(phone, [{ variantId: v.id, quantity: 1 }])).expect(201);
+      const other = newPhone();
+      const token = await checkoutToken(b, other);
+      await place(
+        b,
+        orderBody(other, [{ variantId: v.id, quantity: 1 }], { phoneVerificationToken: token }),
+      ).expect(201);
+      const third = newPhone();
+      const token3 = await checkoutToken(b, third);
+      const res = await place(
+        b,
+        orderBody(third, [{ variantId: v.id, quantity: 1 }], { phoneVerificationToken: token3 }),
+      ).expect(409);
+      expect(errorCode(res)).toBe('TOO_MANY_PENDING_ORDERS');
+    } finally {
+      await setCodLimit(1000);
+    }
   });
 
   it('ledger invariant: every variant’s order movements equal its live ordered quantity', async () => {

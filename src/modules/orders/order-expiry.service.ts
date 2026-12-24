@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 
 import { PrismaService } from '../../core/prisma/prisma.service.js';
+import { JobHeartbeat } from '../../core/queue/job-heartbeat.js';
 import { QueueService } from '../../core/queue/queue.service.js';
 import { type Clock, InjectClock } from '../../core/time/clock.js';
 import { IdempotencyService } from './idempotency.service.js';
@@ -10,6 +11,8 @@ export const ORDERS_QUEUE = 'orders';
 /** The expiry job runs this long after the deadline (a payment finishing at the last second). */
 export const EXPIRY_GRACE_MS = 2 * 60_000;
 export const SWEEP_EVERY_MS = 5 * 60_000;
+/** Scheduler id and heartbeat name of the periodic sweep (shown by /health/ready). */
+export const SWEEP_JOB = 'orders-sweep';
 const SWEEP_BATCH = 200;
 
 /**
@@ -27,6 +30,7 @@ export class OrderExpiryService implements OnModuleInit {
     private readonly queue: QueueService,
     private readonly release: OrderReleaseService,
     private readonly idempotency: IdempotencyService,
+    private readonly heartbeat: JobHeartbeat,
     @InjectClock() private readonly clock: Clock,
   ) {}
 
@@ -35,7 +39,7 @@ export class OrderExpiryService implements OnModuleInit {
       if (job.name === 'expire-order') await this.expire((job.data as { orderId: string }).orderId);
       if (job.name === 'sweep') await this.sweep();
     });
-    await this.queue.repeat(ORDERS_QUEUE, 'orders-sweep', SWEEP_EVERY_MS, 'sweep');
+    await this.queue.repeat(ORDERS_QUEUE, SWEEP_JOB, SWEEP_EVERY_MS, 'sweep');
   }
 
   /** After the order commit. Never throws: the sweep catches what could not be scheduled. */
@@ -108,6 +112,7 @@ export class OrderExpiryService implements OnModuleInit {
       }
     }
     await this.idempotency.purgeExpired();
+    await this.heartbeat.record(SWEEP_JOB, this.clock.now());
     return expired;
   }
 }

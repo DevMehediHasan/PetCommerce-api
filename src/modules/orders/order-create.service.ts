@@ -316,10 +316,9 @@ export class OrderCreateService {
     const result = await this.release.transaction(async (tx) => {
       // a. Advisory locks (sorted): hoarding per phone/user, coupon per customer.
       const keys: string[] = [];
-      if (online) {
-        keys.push(`unpaid:phone:${phone}`);
-        if (user) keys.push(`unpaid:user:${user.id}`);
-      }
+      const kind = online ? 'unpaid' : 'pending-cod';
+      keys.push(`${kind}:phone:${phone}`);
+      if (user) keys.push(`${kind}:user:${user.id}`);
       if (couponOk) {
         keys.push(`coupon:${couponOk.coupon.id}:phone:${phone}`);
         if (user) keys.push(`coupon:${couponOk.coupon.id}:user:${user.id}`);
@@ -330,14 +329,22 @@ export class OrderCreateService {
       }
       await lockKeys(tx, keys);
 
-      // b. At most N unpaid online orders per phone and per user.
-      if (online)
+      // b. Per phone and per user: at most N unpaid online orders / N unconfirmed COD orders.
+      if (online) {
         await this.assertUnpaidLimit(
           tx,
           phone,
           user?.id ?? null,
           ordersSettings.maxUnpaidOnlineOrders,
         );
+      } else {
+        await this.assertPendingCodLimit(
+          tx,
+          phone,
+          user?.id ?? null,
+          ordersSettings.maxPendingCodOrders,
+        );
+      }
 
       // c. Stock: atomic conditional deduct, variants in id order.
       const movements: Prisma.InventoryMovementCreateManyInput[] = [];
@@ -518,6 +525,26 @@ export class OrderCreateService {
         409,
         ErrorCode.TOO_MANY_UNPAID_ORDERS,
         'You already have unpaid orders. Please pay for or cancel them before placing a new one.',
+      );
+    }
+  }
+
+  /**
+   * COD hoarding guard: orders still waiting for confirmation (status pending). Confirmed and
+   * later orders do not count. Caller holds the pending-cod advisory locks.
+   */
+  private async assertPendingCodLimit(tx: Tx, phone: string, userId: string | null, max: number) {
+    const [counts] = await tx.$queryRaw<Array<{ by_phone: number; by_user: number }>>`
+      SELECT
+        (SELECT count(*)::int FROM orders
+          WHERE phone = ${phone} AND status = 'pending' AND payment_method = 'cod') AS by_phone,
+        (SELECT count(*)::int FROM orders
+          WHERE user_id = ${userId}::uuid AND status = 'pending' AND payment_method = 'cod') AS by_user`;
+    if (counts!.by_phone >= max || counts!.by_user >= max) {
+      throw new AppException(
+        409,
+        ErrorCode.TOO_MANY_PENDING_ORDERS,
+        'You already have several orders waiting for confirmation. Please wait until we confirm them, or cancel one, before placing a new order.',
       );
     }
   }

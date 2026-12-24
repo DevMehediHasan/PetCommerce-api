@@ -11,7 +11,12 @@ const settings = {
     freeShippingThreshold: 300000,
     note: 'note',
   }),
-  orders: { maxQuantityPerItem: 10, paymentExpiryMinutes: 30, maxUnpaidOnlineOrders: 2 },
+  orders: {
+    maxQuantityPerItem: 10,
+    paymentExpiryMinutes: 30,
+    maxUnpaidOnlineOrders: 2,
+    maxPendingCodOrders: 3,
+  },
   catalog: { lowStockThreshold: 5, newProductDays: 30, pageSize: 24 },
   returns: { returnWindowDays: 7, refundProcessingDays: '7–10 days', refundMethods: ['bKash'] },
 };
@@ -26,6 +31,7 @@ describe('toPublicSettings', () => {
     });
     expect(result.orders).toEqual({ maxQuantityPerItem: 10, paymentExpiryMinutes: 30 });
     expect(JSON.stringify(result)).not.toContain('maxUnpaidOnlineOrders');
+    expect(JSON.stringify(result)).not.toContain('maxPendingCodOrders');
     expect(JSON.stringify(result)).not.toContain('"fee"');
   });
 

@@ -1,9 +1,17 @@
-import { Global, Injectable, Logger, Module, type OnModuleDestroy } from '@nestjs/common';
+import {
+  Global,
+  Injectable,
+  Logger,
+  Module,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { type JobsOptions, type Processor, Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 
 import { InjectEnv } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
+import { JobHeartbeat, jobsDisabledWarning } from './job-heartbeat.js';
 
 /** Enqueueing never blocks a request for long: on timeout the caller falls back (sweeps). */
 const ADD_TIMEOUT_MS = 2_000;
@@ -16,7 +24,7 @@ const ERROR_LOG_INTERVAL_MS = 60_000;
  * with JOBS_ENABLED (tests turn them off and call the services directly).
  */
 @Injectable()
-export class QueueService implements OnModuleDestroy {
+export class QueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(QueueService.name);
   private readonly queues = new Map<string, Queue>();
   private readonly workers: Worker[] = [];
@@ -24,6 +32,11 @@ export class QueueService implements OnModuleDestroy {
   private lastErrorLog = 0;
 
   constructor(@InjectEnv() private readonly env: Env) {}
+
+  onModuleInit(): void {
+    const warning = jobsDisabledWarning(this.env);
+    if (warning) this.logger.warn(warning);
+  }
 
   get workersEnabled(): boolean {
     return this.env.JOBS_ENABLED;
@@ -109,5 +122,5 @@ export class QueueService implements OnModuleDestroy {
 }
 
 @Global()
-@Module({ providers: [QueueService], exports: [QueueService] })
+@Module({ providers: [QueueService, JobHeartbeat], exports: [QueueService, JobHeartbeat] })
 export class QueueModule {}

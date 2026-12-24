@@ -179,6 +179,7 @@ describe('settings, pages, FAQ', () => {
     expect(Object.keys(body).sort()).toEqual(['catalog', 'orders', 'returns', 'shipping']);
     expect(body.orders).toEqual({ maxQuantityPerItem: 10, paymentExpiryMinutes: 30 });
     expect(JSON.stringify(body)).not.toContain('maxUnpaidOnlineOrders');
+    expect(JSON.stringify(body)).not.toContain('maxPendingCodOrders');
     const zones = body.shipping!.zones as Record<string, Record<string, unknown>>;
     expect(Object.keys(zones.inside_dhaka!).sort()).toEqual(['charge', 'eta', 'label']);
     expect(body.catalog).toMatchObject({ newProductDays: 30, pageSize: 24 });
