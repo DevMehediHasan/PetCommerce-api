@@ -6,6 +6,8 @@ import { OrdersModule } from '../orders/orders.module.js';
 import { SessionModule } from '../session/session.module.js';
 import { MockGatewayController, mockGatewayRoutesEnabled } from './mock-gateway.controller.js';
 import { PaymentCallbacksService } from './payment-callbacks.service.js';
+import { PaymentExpiryService } from './payment-expiry.service.js';
+import { PaymentReconciliationService } from './payment-reconciliation.service.js';
 import { PaymentRetryService } from './payment-retry.service.js';
 import { PaymentGatewaysModule } from './payment-sessions.service.js';
 import { PaymentSettlementService } from './payment-settlement.service.js';
@@ -23,8 +25,14 @@ export class PaymentsModule {
         MePaymentsController,
         ...(mockGatewayRoutesEnabled(env) ? [MockGatewayController] : []),
       ],
-      providers: [PaymentSettlementService, PaymentRetryService, PaymentCallbacksService],
-      exports: [PaymentSettlementService],
+      providers: [
+        PaymentSettlementService,
+        PaymentRetryService,
+        PaymentCallbacksService,
+        PaymentExpiryService,
+        PaymentReconciliationService,
+      ],
+      exports: [PaymentSettlementService, PaymentExpiryService, PaymentReconciliationService],
     };
   }
 }

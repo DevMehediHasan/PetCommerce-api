@@ -40,7 +40,7 @@ import {
   IdempotencyService,
 } from './idempotency.service.js';
 import { OrderExpiryService } from './order-expiry.service.js';
-import { lockKeys, sortedUnique } from './order-locks.js';
+import { couponLockKeys, lockKeys, sortedUnique } from './order-locks.js';
 import { ORDER_INCLUDE, toOrder } from './order-mappers.js';
 import { OrderReleaseService } from './order-release.service.js';
 import { OrderPaymentsService } from './order-payments.service.js';
@@ -353,14 +353,7 @@ export class OrderCreateService {
       const kind = online ? 'unpaid' : 'pending-cod';
       keys.push(`${kind}:phone:${phone}`);
       if (user) keys.push(`${kind}:user:${user.id}`);
-      if (couponOk) {
-        keys.push(`coupon:${couponOk.coupon.id}:phone:${phone}`);
-        if (user) keys.push(`coupon:${couponOk.coupon.id}:user:${user.id}`);
-        if (couponOk.coupon.firstOrderOnly) {
-          keys.push(`first-order:phone:${phone}`);
-          if (user) keys.push(`first-order:user:${user.id}`);
-        }
-      }
+      if (couponOk) keys.push(...couponLockKeys(couponOk.coupon, phone, user?.id ?? null));
       await lockKeys(tx, keys);
 
       // b. Per phone and per user: at most N unpaid online orders / N unconfirmed COD orders.

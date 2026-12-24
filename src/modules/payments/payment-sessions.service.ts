@@ -24,13 +24,21 @@ export const PAYMENT_SESSION_MINUTES = 15;
 /** A customer may open at most this many payment sessions for one order. */
 export const MAX_SESSIONS_PER_ORDER = 10;
 
-export type ReviewReason =
-  | 'txn_conflict'
-  | 'amount_mismatch'
-  | 'currency_mismatch'
-  | 'session_mismatch'
-  | 'duplicate_payment'
-  | 'late_payment';
+/**
+ * payments.review_reason — money staff must look at by hand (no automatic refund: the money
+ * may not be ours to send back, or not in our currency). Cases with a known refund get a
+ * pending refunds row instead and keep review_reason NULL.
+ */
+export type ReviewReason = 'txn_conflict' | 'currency_mismatch' | 'session_mismatch';
+
+/** refunds.reason of the automatic refunds (at most one per payment: refunds_auto_payment_key). */
+export type AutoRefundReason = 'duplicate_payment' | 'late_payment' | 'amount_mismatch';
+
+/** Reconciliation re-checks a session at most this often, for this long after it opened. */
+export const RECONCILE_EVERY_MS = 10 * 60_000;
+export const RECONCILE_WINDOW_MS = 24 * 3600_000;
+
+const FINAL_GATEWAY_STATUSES = new Set(['paid', 'failed', 'cancelled']);
 
 /** A session row written in the order transaction; the gateway is called after the commit. */
 export interface OpenedSession {
@@ -178,7 +186,7 @@ export class PaymentSessionsService {
 
   /** Caller holds the order row lock (lock order: order row → payment row). */
   async lock(tx: Prisma.TransactionClient, id: string): Promise<Payment> {
-    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${id}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
     return tx.payment.findUniqueOrThrow({ where: { id } });
   }
 
@@ -213,6 +221,104 @@ export class PaymentSessionsService {
     return other?.id ?? null;
   }
 
+  /** Under the payment lock: when we last asked the gateway, and whether its answer is final. */
+  noteVerified(tx: Prisma.TransactionClient, id: string, verified: VerifiedPayment, now: Date) {
+    return tx.payment.update({
+      where: { id },
+      data: {
+        lastVerifiedAt: now,
+        ...(FINAL_GATEWAY_STATUSES.has(verified.status) ? { gatewayFinalAt: now } : {}),
+      },
+    });
+  }
+
+  /** Order cancel/expiry (caller holds the order lock): open sessions stop being offered. */
+  closeForRelease(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    status: 'cancelled' | 'expired',
+    now: Date,
+  ) {
+    return tx.payment.updateMany({
+      where: { orderId, status: 'pending' },
+      data: { status, updatedAt: now },
+    });
+  }
+
+  /** Sessions of an order the gateway has not given a final answer for (superseded included). */
+  nonFinalForOrder(orderId: string): Promise<Payment[]> {
+    return this.prisma.payment.findMany({
+      where: { orderId, gatewayFinalAt: null, status: { not: 'paid' } },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /**
+   * Reconciliation batch: non-final sessions opened in the last 24 h that nobody is paying right
+   * now (superseded, cancelled, expired, or past their own expiry), not checked in the last
+   * 10 minutes. Claimed with FOR NO KEY UPDATE SKIP LOCKED + last_verified_at bump, so overlapping
+   * runs (several instances, a slow run) take different sessions.
+   */
+  async claimForReconciliation(now: Date, limit: number): Promise<Payment[]> {
+    const since = new Date(now.getTime() - RECONCILE_WINDOW_MS);
+    const staleBefore = new Date(now.getTime() - RECONCILE_EVERY_MS);
+    const claimed = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      UPDATE payments SET last_verified_at = ${now}
+      WHERE id IN (
+        SELECT id FROM payments
+        WHERE gateway_final_at IS NULL AND status <> 'paid' AND created_at >= ${since}
+          AND (status <> 'pending' OR expires_at <= ${now})
+          AND (last_verified_at IS NULL OR last_verified_at < ${staleBefore})
+        ORDER BY last_verified_at NULLS FIRST, created_at
+        LIMIT ${limit}
+        FOR NO KEY UPDATE SKIP LOCKED)
+      RETURNING id`;
+    if (!claimed.length) return [];
+    return this.prisma.payment.findMany({ where: { id: { in: claimed.map((c) => c.id) } } });
+  }
+
+  /**
+   * Under the payment lock: the automatic refund of this payment's captured amount (pending;
+   * staff process it in B5b). Idempotent (one per payment). The ceiling (refunds of a payment
+   * ≤ captured_amount) is checked here and again by the database trigger.
+   */
+  async createAutoRefund(
+    tx: Prisma.TransactionClient,
+    payment: Payment,
+    reason: AutoRefundReason,
+    now: Date,
+  ): Promise<void> {
+    const captured = payment.capturedAmount;
+    if (captured === null || captured <= 0) throw new Error('refund without a captured amount');
+    const refunded = await tx.refund.aggregate({
+      where: { paymentId: payment.id, status: { not: 'failed' } },
+      _sum: { amount: true },
+    });
+    const existing = await tx.refund.findFirst({
+      where: { paymentId: payment.id, reason },
+      select: { id: true },
+    });
+    if (existing) return;
+    if ((refunded._sum.amount ?? 0) + captured > captured) {
+      throw new Error(`refund ceiling reached for payment ${payment.id}`);
+    }
+    await tx.refund.createMany({
+      data: [
+        {
+          orderId: payment.orderId,
+          paymentId: payment.id,
+          amount: captured,
+          method: payment.method === 'cod' ? 'bank' : payment.method,
+          status: 'pending',
+          reason,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      skipDuplicates: true,
+    });
+  }
+
   markPaid(tx: Prisma.TransactionClient, id: string, verified: VerifiedPayment, now: Date) {
     return tx.payment.update({
       where: { id },
@@ -222,6 +328,26 @@ export class PaymentSessionsService {
         capturedAmount: verified.amount,
         capturedCurrency: verified.currency,
         paidAt: verified.paidAt ?? now,
+        updatedAt: now,
+      },
+    });
+  }
+
+  /** Records what the gateway captured, with the payment's resulting status. */
+  recordCapture(
+    tx: Prisma.TransactionClient,
+    id: string,
+    verified: VerifiedPayment,
+    status: 'failed',
+    now: Date,
+  ) {
+    return tx.payment.update({
+      where: { id },
+      data: {
+        status,
+        capturedAmount: verified.amount,
+        capturedCurrency: verified.currency,
+        gatewayTxnId: verified.gatewayTxnId ?? null,
         updatedAt: now,
       },
     });

@@ -1,46 +1,38 @@
-import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 
 import { PrismaService } from '../../core/prisma/prisma.service.js';
-import { JobHeartbeat } from '../../core/queue/job-heartbeat.js';
 import { QueueService } from '../../core/queue/queue.service.js';
 import { type Clock, InjectClock } from '../../core/time/clock.js';
-import { IdempotencyService } from './idempotency.service.js';
 import { OrderReleaseService } from './order-release.service.js';
 
 export const ORDERS_QUEUE = 'orders';
 /** The expiry job runs this long after the deadline (a payment finishing at the last second). */
 export const EXPIRY_GRACE_MS = 2 * 60_000;
-export const SWEEP_EVERY_MS = 5 * 60_000;
-/** Scheduler id and heartbeat name of the periodic sweep (shown by /health/ready). */
-export const SWEEP_JOB = 'orders-sweep';
-const SWEEP_BATCH = 200;
+
+export interface ExpiryCandidate {
+  id: string;
+  status: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  paymentDueAt: Date | null;
+}
 
 /**
- * Unpaid online orders are cancelled after their payment deadline (stock and coupon returned):
- * a delayed BullMQ job per order, plus a sweep every 5 minutes as the safety net (Redis down
- * when the order was placed, lost jobs). Both are idempotent: expire() re-checks everything
- * under the order row lock. B4b: asks the gateway first, so a payment that did arrive wins.
+ * Orders side of unpaid-order expiry: the per-order delayed job, the list of overdue orders,
+ * and the release itself (re-checked under the order row lock). Deciding WHEN to release —
+ * after asking the gateway — is PaymentExpiryService (payments module), which also runs the
+ * job worker and the sweep.
  */
 @Injectable()
-export class OrderExpiryService implements OnModuleInit {
+export class OrderExpiryService {
   private readonly logger = new Logger(OrderExpiryService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly queue: QueueService,
     private readonly release: OrderReleaseService,
-    private readonly idempotency: IdempotencyService,
-    private readonly heartbeat: JobHeartbeat,
     @InjectClock() private readonly clock: Clock,
   ) {}
-
-  async onModuleInit(): Promise<void> {
-    this.queue.process(ORDERS_QUEUE, async (job) => {
-      if (job.name === 'expire-order') await this.expire((job.data as { orderId: string }).orderId);
-      if (job.name === 'sweep') await this.sweep();
-    });
-    await this.queue.repeat(ORDERS_QUEUE, SWEEP_JOB, SWEEP_EVERY_MS, 'sweep');
-  }
 
   /** After the order commit. Never throws: the sweep catches what could not be scheduled. */
   async schedule(orderId: string, paymentDueAt: Date): Promise<void> {
@@ -67,27 +59,40 @@ export class OrderExpiryService implements OnModuleInit {
     }
   }
 
-  /** The order got paid: its expiry job is no longer needed (expire() would skip it anyway). */
+  /** The order got paid: its expiry job is no longer needed (expiry re-checks anyway). */
   async unschedule(orderId: string): Promise<void> {
     await this.queue.remove(ORDERS_QUEUE, `expire-${orderId}`);
   }
 
-  /** true when the order was cancelled now. */
-  async expire(orderId: string): Promise<boolean> {
+  candidate(orderId: string): Promise<ExpiryCandidate | null> {
+    return this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        status: true,
+        paymentMethod: true,
+        paymentStatus: true,
+        paymentDueAt: true,
+      },
+    });
+  }
+
+  /** Unpaid online orders whose deadline (+ grace) has passed, oldest first. */
+  async overdue(cutoff: Date, limit: number): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM orders
+      WHERE status = 'pending' AND payment_method <> 'cod'
+        AND payment_status IN ('unpaid', 'pending', 'failed')
+        AND payment_due_at <= ${cutoff}
+      ORDER BY payment_due_at LIMIT ${limit}`;
+    return rows.map((r) => r.id);
+  }
+
+  /** Releases the order if, under its row lock, it is still unpaid and overdue. */
+  async expireNow(orderId: string): Promise<boolean> {
     return this.release.transaction(async (tx) => {
       const order = await this.release.lockOrder(tx, { id: orderId });
-      const now = this.clock.now();
-      if (
-        !order ||
-        order.status !== 'pending' ||
-        order.paymentMethod === 'cod' ||
-        order.paymentStatus === 'paid' ||
-        order.paymentStatus === 'refunded' ||
-        !order.paymentDueAt ||
-        order.paymentDueAt > now
-      ) {
-        return false;
-      }
+      if (!order || !isExpirable(order, this.clock.now())) return false;
       await this.release.release(tx, order, {
         reason: 'payment_expired',
         note: 'Payment not completed in time',
@@ -98,26 +103,16 @@ export class OrderExpiryService implements OnModuleInit {
       return true;
     });
   }
+}
 
-  /** Expires every overdue order (past the grace period) and purges old idempotency keys. */
-  async sweep(): Promise<number> {
-    const cutoff = new Date(this.clock.now().getTime() - EXPIRY_GRACE_MS);
-    const due = await this.prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM orders
-      WHERE status = 'pending' AND payment_method <> 'cod'
-        AND payment_status IN ('unpaid', 'pending', 'failed')
-        AND payment_due_at <= ${cutoff}
-      ORDER BY payment_due_at LIMIT ${SWEEP_BATCH}`;
-    let expired = 0;
-    for (const { id } of due) {
-      try {
-        if (await this.expire(id)) expired++;
-      } catch (error) {
-        this.logger.error(`Expiring order ${id} failed: ${(error as Error).message}`);
-      }
-    }
-    await this.idempotency.purgeExpired();
-    await this.heartbeat.record(SWEEP_JOB, this.clock.now());
-    return expired;
-  }
+/** Pending, online, not paid, deadline passed. */
+export function isExpirable(order: ExpiryCandidate, now: Date): boolean {
+  return (
+    order.status === 'pending' &&
+    order.paymentMethod !== 'cod' &&
+    order.paymentStatus !== 'paid' &&
+    order.paymentStatus !== 'refunded' &&
+    order.paymentDueAt !== null &&
+    order.paymentDueAt <= now
+  );
 }

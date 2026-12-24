@@ -5,6 +5,7 @@ import { type Clock, InjectClock } from '../../core/time/clock.js';
 import type { InventoryReason, Prisma } from '../../generated/prisma/client.js';
 import { recomputeProductAggregates } from '../catalog/product-aggregates.js';
 import { CouponsService } from '../coupons/coupons.service.js';
+import { PaymentSessionsService } from '../payments/payment-sessions.service.js';
 import { sortedUnique } from './order-locks.js';
 import { ORDER_INCLUDE, type OrderRow } from './order-mappers.js';
 import { assertTransition } from './order-state.js';
@@ -25,17 +26,19 @@ export interface ReleaseOptions {
 /**
  * Cancels an order and gives back what it held, in ONE transaction: stock (+ ledger rows),
  * the coupon use (redemption row deleted, used_count − 1), open payment sessions, and the
- * products' stock columns. Lock order (order-locks.ts): order row → variants → coupon → products.
+ * products' stock columns. Lock order (order-locks.ts): order row → payments → variants → coupon
+ * → products.
  */
 @Injectable()
 export class OrderReleaseService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly coupons: CouponsService,
+    private readonly sessions: PaymentSessionsService,
     @InjectClock() private readonly clock: Clock,
   ) {}
 
-  /** SELECT … FOR UPDATE, then the full row. null when it does not exist. */
+  /** SELECT … FOR NO KEY UPDATE, then the full row. null when it does not exist. */
   async lockOrder(
     tx: Tx,
     where: { id: string } | { orderNumber: string },
@@ -43,9 +46,9 @@ export class OrderReleaseService {
     const locked =
       'id' in where
         ? await tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM orders WHERE id = ${where.id}::uuid FOR UPDATE`
+            SELECT id FROM orders WHERE id = ${where.id}::uuid FOR NO KEY UPDATE`
         : await tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM orders WHERE order_number = ${where.orderNumber} FOR UPDATE`;
+            SELECT id FROM orders WHERE order_number = ${where.orderNumber} FOR NO KEY UPDATE`;
     if (!locked[0]) return null;
     return tx.order.findUnique({ where: { id: locked[0].id }, include: ORDER_INCLUDE });
   }
@@ -54,6 +57,7 @@ export class OrderReleaseService {
   async release(tx: Tx, order: OrderRow, options: ReleaseOptions): Promise<void> {
     assertTransition(order.status, 'cancelled');
     const now = this.clock.now();
+    await this.sessions.closeForRelease(tx, order.id, options.sessionStatus, now);
 
     const byVariant = new Map<string, number>();
     for (const item of order.items) {
@@ -77,10 +81,6 @@ export class OrderReleaseService {
     }
 
     await this.coupons.release(tx, order.id);
-    await tx.payment.updateMany({
-      where: { orderId: order.id, status: 'pending' },
-      data: { status: options.sessionStatus },
-    });
     await tx.order.update({
       where: { id: order.id },
       data: {

@@ -106,6 +106,8 @@ enum InventoryReason {
   order_placed
   order_cancelled
   payment_expired
+  /// A late payment restored an order that had expired (stock taken again).
+  payment_revived
   return_restock
   admin_adjust
 
@@ -942,6 +944,10 @@ model Payment {
   /// Staff only: why this payment needs manual review (txn_conflict, amount_mismatch,
   /// currency_mismatch, session_mismatch, duplicate_payment, late_payment). NEVER in customer APIs.
   reviewReason     String?              @map("review_reason")
+  /// Last server-side verify with the gateway (reconciliation paces itself with it).
+  lastVerifiedAt   DateTime?            @map("last_verified_at") @db.Timestamptz(3)
+  /// Set once the gateway gave a final answer (paid / failed / cancelled): never re-checked.
+  gatewayFinalAt   DateTime?            @map("gateway_final_at") @db.Timestamptz(3)
   expiresAt        DateTime?            @map("expires_at") @db.Timestamptz(3)
   paidAt           DateTime?            @map("paid_at") @db.Timestamptz(3)
   createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -951,6 +957,8 @@ model Payment {
   refunds          Refund[]
 
   @@index([orderId])
+  /// Reconciliation: sessions without a final gateway answer.
+  @@index([createdAt], map: "payments_non_final_idx", where: raw("(gateway_final_at IS NULL)"))
   @@map("payments")
 }
 
@@ -993,7 +1001,11 @@ model Refund {
   payment       Payment?     @relation(fields: [paymentId], references: [id])
   processedBy   AdminUser?   @relation(fields: [processedById], references: [id], onDelete: SetNull)
 
+  /// At most one automatic refund per payment (the refund ceiling itself is a trigger in
+  /// migration 20261225091000: refunds of a payment never exceed its captured_amount).
+  @@unique([paymentId], map: "refunds_auto_payment_key", where: raw("(reason = ANY (ARRAY['duplicate_payment'::text, 'late_payment'::text, 'amount_mismatch'::text]))"))
   @@index([orderId])
+  @@index([paymentId])
   @@map("refunds")
 }
 

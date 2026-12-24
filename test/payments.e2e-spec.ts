@@ -10,7 +10,8 @@ import type { CreateOrderResponse, Order, PaymentSession } from '../src/contract
 import { API_PREFIX, createApp } from '../src/bootstrap.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { MockGateway } from '../src/modules/payments/gateway/mock.gateway.js';
-import { OrderExpiryService } from '../src/modules/orders/order-expiry.service.js';
+import { PaymentExpiryService } from '../src/modules/payments/payment-expiry.service.js';
+import { PaymentReconciliationService } from '../src/modules/payments/payment-reconciliation.service.js';
 import { type Browser, browser, newCustomer } from './helpers/customer.js';
 import { createTestPrisma, truncateAll } from './helpers/db.js';
 import { TEST_ORIGIN, testEnv } from './helpers/test-env.js';
@@ -44,20 +45,20 @@ const stockOf = async (id: string) =>
 const server = () => request(app.getHttpServer());
 const api = (path: string) => `/${API_PREFIX}${path}`;
 
-async function onlineOrder(
-  b: Browser,
-  phone: string,
-  options: {
-    variantId?: string;
-    quantity?: number;
-    source?: 'cart' | 'buy_now';
-    key?: string;
-  } = {},
-) {
-  const variantId = options.variantId ?? (await variant()).id;
-  const res = await b
+interface OrderOptions {
+  variantId?: string;
+  quantity?: number;
+  items?: Array<{ variantId: string; quantity: number }>;
+  couponCode?: string;
+  source?: 'cart' | 'buy_now';
+  key?: string;
+}
+
+/** Places an online (bKash) order; the response is not checked. */
+function placeOnline(b: Browser, phone: string, variantId: string, options: OrderOptions = {}) {
+  return b
     .post('/orders', {
-      items: [{ variantId, quantity: options.quantity ?? 1 }],
+      items: options.items ?? [{ variantId, quantity: options.quantity ?? 1 }],
       shippingAddress: {
         fullName: 'Rahim Uddin',
         phone,
@@ -67,9 +68,14 @@ async function onlineOrder(
       paymentMethod: 'bkash',
       captchaToken: 'test',
       ...(options.source ? { source: options.source } : {}),
+      ...(options.couponCode ? { couponCode: options.couponCode } : {}),
     })
-    .set('Idempotency-Key', options.key ?? randomUUID())
-    .expect(201);
+    .set('Idempotency-Key', options.key ?? randomUUID());
+}
+
+async function onlineOrder(b: Browser, phone: string, options: OrderOptions = {}) {
+  const variantId = options.variantId ?? options.items?.[0]?.variantId ?? (await variant()).id;
+  const res = await placeOnline(b, phone, variantId, options).expect(201);
   return { ...(res.body as CreateOrderResponse), variantId };
 }
 
@@ -89,6 +95,9 @@ const orderRow = (id: string) =>
   prisma.order.findUniqueOrThrow({ where: { id }, include: { statusEvents: true } });
 const paymentRow = (sessionId: string) =>
   prisma.payment.findUniqueOrThrow({ where: { sessionId } });
+
+const refundsOf = (orderId: string) =>
+  prisma.refund.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } });
 
 const report = (name: string, value: unknown) => {
   if (process.env.ORDERS_REPORT) {
@@ -115,7 +124,7 @@ beforeAll(async () => {
   pool = await prisma.$queryRaw<Array<{ id: string; price: number }>>`
     SELECT v.id, v.price FROM product_variants v JOIN products p ON p.id = v.product_id
     WHERE p.status = 'active' AND p.deleted_at IS NULL AND v.deleted_at IS NULL
-      AND v.price BETWEEN 20000 AND 150000
+      AND v.price BETWEEN 5000 AND 500000
     ORDER BY v.id`;
   await prisma.productVariant.updateMany({
     where: { id: { in: pool.map((v) => v.id) } },
@@ -391,16 +400,40 @@ describe('callbacks are only hints', () => {
     expect((await orderRow(first.order.id)).paymentStatus).toBe('paid');
   });
 
-  it('amount mismatch: not paid, payment failed + review (refund in B4b-2)', async () => {
+  it('amount mismatch: not paid, payment failed, one pending refund of the captured amount', async () => {
     const { order, payment } = await onlineOrder(await browser(app), newPhone());
     await mock.complete(payment!.id, 'success', { amount: order.total - 100 });
     await ipn(payment!.id);
-    expect(await paymentRow(payment!.id)).toMatchObject({
+    await ipn(payment!.id); // a repeated IPN adds nothing
+    const pay = await paymentRow(payment!.id);
+    expect(pay).toMatchObject({
       status: 'failed',
-      reviewReason: 'amount_mismatch',
+      reviewReason: null,
       capturedAmount: order.total - 100,
     });
+    expect(await refundsOf(order.id)).toMatchObject([
+      {
+        paymentId: pay.id,
+        amount: order.total - 100,
+        status: 'pending',
+        reason: 'amount_mismatch',
+      },
+    ]);
     expect((await orderRow(order.id)).paymentStatus).toBe('failed');
+    const back = await returnFrom(payment!.id).expect(303);
+    expect(new URL(back.headers.location!).pathname).toBe('/payment/failed');
+  });
+
+  it('currency mismatch: not paid, manual review only, no refund row', async () => {
+    const { order, payment } = await onlineOrder(await browser(app), newPhone());
+    await mock.complete(payment!.id, 'success', { currency: 'USD' });
+    await ipn(payment!.id);
+    expect(await paymentRow(payment!.id)).toMatchObject({
+      status: 'pending',
+      reviewReason: 'currency_mismatch',
+    });
+    expect(await refundsOf(order.id)).toEqual([]);
+    expect((await orderRow(order.id)).paymentStatus).toBe('pending');
   });
 
   it('IPN with a bad signature: 400, stored as invalid, nothing changes', async () => {
@@ -504,22 +537,50 @@ describe('callbacks are only hints', () => {
     expect(await orderRow(order.id)).toMatchObject({ status: 'pending', paymentStatus: 'failed' });
   });
 
-  it('late payment (order already expired): money recorded for review, order untouched', async () => {
+  it('late payment within 24 h of expiry, stock still there: order revived, no refund', async () => {
     const { order, payment, variantId } = await onlineOrder(await browser(app), newPhone());
     nowMs = START + 33 * 60_000;
-    await app.get(OrderExpiryService).expire(order.id);
+    expect(await app.get(PaymentExpiryService).expire(order.id)).toBe('expired');
     expect(await stockOf(variantId)).toBe(100);
     await mock.complete(payment!.id, 'success');
     await ipn(payment!.id);
-    expect(await paymentRow(payment!.id)).toMatchObject({
-      status: 'paid',
-      reviewReason: 'late_payment',
+    const row = await orderRow(order.id);
+    expect(row).toMatchObject({
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      cancelledAt: null,
+      cancelledReason: null,
     });
-    expect(await orderRow(order.id)).toMatchObject({
-      status: 'cancelled',
-      paymentStatus: 'failed',
+    expect(row.statusEvents.map((e) => e.status)).toEqual(['pending', 'cancelled', 'confirmed']);
+    expect(await stockOf(variantId)).toBe(99);
+    expect(await refundsOf(order.id)).toEqual([]);
+    const moves = await prisma.inventoryMovement.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: 'asc' },
     });
+    expect(moves.map((m) => [m.reason, m.delta])).toEqual([
+      ['order_placed', -1],
+      ['payment_expired', 1],
+      ['payment_revived', -1],
+    ]);
+  });
+
+  it('late payment more than 24 h after expiry: order stays cancelled, "paid", one refund', async () => {
+    const { order, payment, variantId } = await onlineOrder(await browser(app), newPhone());
+    nowMs = START + 33 * 60_000;
+    await app.get(PaymentExpiryService).expire(order.id);
+    nowMs += 24 * 3600_000 + 60_000;
+    await mock.complete(payment!.id, 'success');
+    await ipn(payment!.id);
+    expect(await orderRow(order.id)).toMatchObject({ status: 'cancelled', paymentStatus: 'paid' });
     expect(await stockOf(variantId)).toBe(100);
+    const pay = await paymentRow(payment!.id);
+    expect(pay).toMatchObject({ status: 'paid', reviewReason: null });
+    expect(await refundsOf(order.id)).toMatchObject([
+      { paymentId: pay.id, amount: order.total, status: 'pending', reason: 'late_payment' },
+    ]);
+    const back = await returnFrom(payment!.id).expect(303);
+    expect(new URL(back.headers.location!).pathname).toBe('/payment/processing');
   });
 
   it('mock page: unknown session 404; completed session 410', async () => {
@@ -562,7 +623,7 @@ describe('payment races', () => {
     report('IPN×10 + return×5', { ipn: ipnStatuses, returns });
   });
 
-  it('two sessions paid in parallel → order paid once, the second payment kept for review', async () => {
+  it('two sessions paid in parallel → order paid once, exactly one refund of the second', async () => {
     const { b, phone } = await customer();
     const { order, payment } = await onlineOrder(b, phone);
     const second = (await b.post(`/me/orders/${order.orderNumber}/pay`).expect(200))
@@ -583,10 +644,20 @@ describe('payment races', () => {
     expect(row.statusEvents.filter((e) => e.status === 'confirmed')).toHaveLength(1);
     const payments = await prisma.payment.findMany({ where: { orderId: order.id } });
     expect(payments.map((p) => p.status).sort()).toEqual(['paid', 'paid']);
-    expect(payments.filter((p) => p.reviewReason === 'duplicate_payment')).toHaveLength(1);
+    expect(payments.every((p) => p.reviewReason === null)).toBe(true);
+    const refunds = await refundsOf(order.id);
+    expect(refunds).toHaveLength(1);
+    const refunded = payments.find((p) => p.id === refunds[0]!.paymentId)!;
+    expect(refunds[0]).toMatchObject({
+      reason: 'duplicate_payment',
+      status: 'pending',
+      amount: refunded.capturedAmount,
+    });
+    expect(refunded.capturedAmount).toBe(order.total);
+    expect(row.paymentStatus).toBe('paid');
     report(
       'two sessions paid',
-      payments.map((p) => [p.status, p.reviewReason]),
+      refunds.map((r) => [r.reason, r.amount]),
     );
   });
 
@@ -608,17 +679,362 @@ describe('payment races', () => {
       const row = await orderRow(order.id);
       const pay = await paymentRow(payment!.id);
       if (cancelRes.status === 200) {
-        expect(row.status).toBe('cancelled');
-        expect(pay).toMatchObject({ status: 'paid', reviewReason: 'late_payment' });
+        // A customer cancel is never revived: the money goes back.
+        expect(row).toMatchObject({ status: 'cancelled', paymentStatus: 'paid' });
+        expect(pay).toMatchObject({ status: 'paid', reviewReason: null });
+        expect(await refundsOf(order.id)).toMatchObject([
+          { reason: 'late_payment', amount: order.total, status: 'pending' },
+        ]);
         expect(await stockOf(variantId)).toBe(100);
         outcomes.push('cancel won');
       } else {
         expect(cancelRes.status).toBe(409);
         expect(row).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+        expect(await refundsOf(order.id)).toEqual([]);
         expect(await stockOf(variantId)).toBe(99);
         outcomes.push('settle won');
       }
     }
     report('settle vs cancel ×6', outcomes);
+  });
+});
+
+/* ─── Expiry verification, reconciliation, late payments, refunds ──────── */
+
+describe('expiry, reconciliation and late payments', () => {
+  const DUE = START + 30 * 60_000;
+  const expiry = () => app.get(PaymentExpiryService);
+  const reconcile = () => app.get(PaymentReconciliationService);
+  const movesOf = (orderId: string) =>
+    prisma.inventoryMovement.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('settle vs expire in parallel, many rounds: a paid order is never released', async () => {
+    const outcomes: string[] = [];
+    const shared = await variant(100);
+    for (let round = 0; round < 10; round++) {
+      nowMs = START;
+      const { order, payment, variantId } = await onlineOrder(await browser(app), newPhone(), {
+        variantId: shared.id,
+      });
+      nowMs = DUE + 5 * 60_000;
+      const [expired] = await Promise.all([
+        expiry().expire(order.id),
+        sleep(round * 3).then(async () => {
+          await mock.complete(payment!.id, 'success');
+          await ipn(payment!.id);
+        }),
+      ]);
+      const row = await orderRow(order.id);
+      // Whoever ran first: the money is kept, the order is live, the unit is taken once.
+      expect(row).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+      expect(await stockOf(variantId)).toBe(99 - round);
+      expect(await refundsOf(order.id)).toEqual([]);
+      expect((await movesOf(order.id)).reduce((sum, m) => sum + m.delta, 0)).toBe(-1);
+      outcomes.push(
+        `${expired}${row.statusEvents.some((e) => e.status === 'cancelled') ? '+revived' : ''}`,
+      );
+    }
+    report('settle vs expire ×10', outcomes);
+  });
+
+  it('gateway down: not expired before due + 2 h; expired after; reconciliation then revives or refunds', async () => {
+    const a = await onlineOrder(await browser(app), newPhone());
+    const scarce = await variant(1);
+    const bOrder = await onlineOrder(await browser(app), newPhone(), { variantId: scarce.id });
+    await mock.failNextVerifies(1000);
+
+    nowMs = DUE + 60 * 60_000;
+    expect(await expiry().expire(a.order.id)).toBe('gateway_unavailable');
+    await expiry().sweep(); // other tests' overdue orders are swept too; these two stay
+    expect(await orderRow(a.order.id)).toMatchObject({ status: 'pending' });
+    expect(await stockOf(a.variantId)).toBe(99);
+
+    nowMs = DUE + 2 * 3600_000 + 60_000;
+    expect(await orderRow(bOrder.order.id)).toMatchObject({ status: 'pending' });
+    expect(await expiry().sweep()).toBeGreaterThanOrEqual(2);
+    expect(await orderRow(a.order.id)).toMatchObject({
+      status: 'cancelled',
+      cancelledReason: 'payment_expired',
+    });
+    expect(await stockOf(a.variantId)).toBe(100);
+    expect(await stockOf(scarce.id)).toBe(1);
+    // Someone else buys the scarce unit before the late money is found.
+    await onlineOrder(await browser(app), newPhone(), { variantId: scarce.id });
+
+    // Both customers had in fact paid; the IPNs were lost.
+    await mock.failNextVerifies(0);
+    await mock.complete(a.payment!.id, 'success');
+    await mock.complete(bOrder.payment!.id, 'success');
+    const run = await reconcile().run();
+    expect(run.unavailable).toBe(0);
+    expect(await orderRow(a.order.id)).toMatchObject({
+      status: 'confirmed',
+      paymentStatus: 'paid',
+    });
+    expect(await stockOf(a.variantId)).toBe(99);
+    expect(await refundsOf(a.order.id)).toEqual([]);
+    expect(await orderRow(bOrder.order.id)).toMatchObject({
+      status: 'cancelled',
+      paymentStatus: 'paid',
+    });
+    expect(await refundsOf(bOrder.order.id)).toMatchObject([
+      { reason: 'late_payment', amount: bOrder.order.total, status: 'pending' },
+    ]);
+    expect(await stockOf(scarce.id)).toBe(0);
+    report('hard limit + reconcile', run);
+  });
+
+  it('old session paid after a retry, no IPN, no further retry: reconciliation settles it', async () => {
+    const { b, phone } = await customer();
+    const { order, payment } = await onlineOrder(b, phone);
+    const second = (await b.post(`/me/orders/${order.orderNumber}/pay`).expect(200))
+      .body as PaymentSession;
+    expect((await paymentRow(payment!.id)).status).toBe('cancelled');
+    await mock.complete(payment!.id, 'success');
+    nowMs = START + 11 * 60_000;
+    const run = await reconcile().run();
+    expect(run.settled.paid).toBe(1);
+    expect(await orderRow(order.id)).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+    expect(await paymentRow(payment!.id)).toMatchObject({ status: 'paid' });
+    expect((await paymentRow(payment!.id)).gatewayFinalAt).not.toBeNull();
+    expect((await paymentRow(second.id)).status).toBe('cancelled');
+    expect(await refundsOf(order.id)).toEqual([]);
+    // The next run checks only the session the settle cancelled (gateway: pending); then
+    // nothing is due again for 10 minutes.
+    expect(await reconcile().run()).toMatchObject({ checked: 1, settled: { pending: 1 } });
+    expect((await reconcile().run()).checked).toBe(0);
+    const row = await orderRow(order.id);
+    expect(row.statusEvents.filter((e) => e.status === 'confirmed')).toHaveLength(1);
+  });
+
+  it('late payment ×10 in parallel (IPN, return, reconcile): revived once or refunded once', async () => {
+    const summary: Record<string, unknown> = {};
+    for (const late of ['revive', 'refund'] as const) {
+      nowMs = START;
+      const { order, payment, variantId } = await onlineOrder(await browser(app), newPhone());
+      nowMs = DUE + 5 * 60_000;
+      expect(await expiry().expire(order.id)).toBe('expired');
+      if (late === 'refund') nowMs += 24 * 3600_000;
+      await mock.complete(payment!.id, 'success');
+      nowMs += 11 * 60_000;
+      const body = (await mock.ipnBody(payment!.id))!;
+      const results = await Promise.all([
+        ...Array.from({ length: 6 }, () => server().post(api('/payments/ipn/mock')).send(body)),
+        ...Array.from({ length: 2 }, () => returnFrom(payment!.id)),
+        reconcile().run(),
+        reconcile().run(),
+      ]);
+      expect(results.slice(0, 6).map((r) => (r as { status: number }).status)).toEqual(
+        Array(6).fill(200),
+      );
+      const row = await orderRow(order.id);
+      const moves = await movesOf(order.id);
+      const refunds = await refundsOf(order.id);
+      if (late === 'revive') {
+        expect(row).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+        expect(row.statusEvents.filter((e) => e.status === 'confirmed')).toHaveLength(1);
+        expect(moves.filter((m) => m.reason === 'payment_revived')).toHaveLength(1);
+        expect(await stockOf(variantId)).toBe(99);
+        expect(refunds).toEqual([]);
+      } else {
+        expect(row).toMatchObject({ status: 'cancelled', paymentStatus: 'paid' });
+        expect(moves.filter((m) => m.reason === 'payment_revived')).toHaveLength(0);
+        expect(await stockOf(variantId)).toBe(100);
+        expect(refunds).toMatchObject([{ reason: 'late_payment', amount: order.total }]);
+      }
+      summary[late] = {
+        stock: await stockOf(variantId),
+        revivedMoves: moves.filter((m) => m.reason === 'payment_revived').length,
+        refunds: refunds.length,
+      };
+    }
+    report('late payment ×10', summary);
+  });
+
+  it('revive vs a new order on the last unit: never oversold', async () => {
+    const outcomes: string[] = [];
+    for (let round = 0; round < 8; round++) {
+      nowMs = START;
+      const v = await variant(1);
+      const a = await onlineOrder(await browser(app), newPhone(), { variantId: v.id });
+      nowMs = DUE + 5 * 60_000;
+      await expiry().expire(a.order.id);
+      expect(await stockOf(v.id)).toBe(1);
+      await mock.complete(a.payment!.id, 'success');
+      const body = (await mock.ipnBody(a.payment!.id))!;
+      // Alternate which side gets a head start, so both outcomes occur.
+      const ipnDelay = round % 2 ? 0 : 10 + round * 5;
+      const orderDelay = round % 2 ? 40 + round * 5 : 0;
+      const shopper = await browser(app);
+      const [ipnRes, other] = await Promise.all([
+        sleep(ipnDelay).then(() => server().post(api('/payments/ipn/mock')).send(body)),
+        sleep(orderDelay).then(() => placeOnline(shopper, newPhone(), v.id)),
+      ]);
+      expect(ipnRes.status).toBe(200);
+      const revived = (await orderRow(a.order.id)).status === 'confirmed';
+      const refunds = await refundsOf(a.order.id);
+      expect(await stockOf(v.id)).toBe(0);
+      if (revived) {
+        expect(other.status).toBe(409);
+        expect(other.body.code).toBe('CART_CHANGED');
+        expect(refunds).toEqual([]);
+        outcomes.push('revive won');
+      } else {
+        expect(other.status).toBe(201);
+        expect(refunds).toMatchObject([{ reason: 'late_payment' }]);
+        outcomes.push('new order won');
+      }
+    }
+    expect(new Set(outcomes).size).toBe(2);
+    report('revive vs new order ×8', outcomes);
+  });
+
+  it('revive where one item has no stock left: full rollback, one refund', async () => {
+    const plenty = await variant(100);
+    const scarce = await variant(1);
+    const items = [
+      { variantId: plenty.id, quantity: 2 },
+      { variantId: scarce.id, quantity: 1 },
+    ];
+    const a = await onlineOrder(await browser(app), newPhone(), { items });
+    nowMs = DUE + 5 * 60_000;
+    await expiry().expire(a.order.id);
+    await onlineOrder(await browser(app), newPhone(), { variantId: scarce.id });
+    await mock.complete(a.payment!.id, 'success');
+    await ipn(a.payment!.id);
+    expect(await orderRow(a.order.id)).toMatchObject({
+      status: 'cancelled',
+      paymentStatus: 'paid',
+    });
+    expect(await stockOf(plenty.id)).toBe(100);
+    expect(await stockOf(scarce.id)).toBe(0);
+    expect((await movesOf(a.order.id)).filter((m) => m.reason === 'payment_revived')).toEqual([]);
+    expect(await refundsOf(a.order.id)).toMatchObject([
+      { reason: 'late_payment', amount: a.order.total, status: 'pending' },
+    ]);
+  });
+
+  it('revive where the coupon limit is used up: stock back, coupon untouched, one refund', async () => {
+    const coupon = await prisma.coupon.create({
+      data: {
+        code: 'REVIVEONE',
+        description: 'test',
+        type: 'fixed',
+        value: 1000,
+        startsAt: new Date(START - 86_400_000),
+        usageLimit: 1,
+      },
+    });
+    const a = await onlineOrder(await browser(app), newPhone(), { couponCode: 'REVIVEONE' });
+    expect(a.order.discount).toBe(1000);
+    nowMs = DUE + 5 * 60_000;
+    await expiry().expire(a.order.id);
+    expect((await prisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } })).usedCount).toBe(0);
+    const b = await onlineOrder(await browser(app), newPhone(), { couponCode: 'REVIVEONE' });
+    await mock.complete(a.payment!.id, 'success');
+    await ipn(a.payment!.id);
+    expect(await orderRow(a.order.id)).toMatchObject({
+      status: 'cancelled',
+      paymentStatus: 'paid',
+    });
+    expect(await stockOf(a.variantId)).toBe(100);
+    expect((await prisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } })).usedCount).toBe(1);
+    const redemptions = await prisma.couponRedemption.findMany({ where: { couponId: coupon.id } });
+    expect(redemptions.map((r) => r.orderId)).toEqual([b.order.id]);
+    expect(await refundsOf(a.order.id)).toMatchObject([
+      { reason: 'late_payment', amount: a.order.total },
+    ]);
+  });
+
+  it('two reconciliation runs at the same time: each session handled once', async () => {
+    const orders = [];
+    for (let i = 0; i < 4; i++) {
+      const { b, phone } = await customer();
+      const placed = await onlineOrder(b, phone);
+      await b.post(`/me/orders/${placed.order.orderNumber}/pay`).expect(200);
+      await mock.complete(placed.payment!.id, 'success');
+      orders.push(placed);
+    }
+    nowMs = START + 11 * 60_000;
+    const runs = await Promise.all([reconcile().run(), reconcile().run()]);
+    const paidSettles = runs.reduce((sum, r) => sum + (r.settled.paid ?? 0), 0);
+    expect(paidSettles).toBe(4);
+    for (const placed of orders) {
+      const row = await orderRow(placed.order.id);
+      expect(row).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+      expect(row.statusEvents.filter((e) => e.status === 'confirmed')).toHaveLength(1);
+      expect(await stockOf(placed.variantId)).toBe(99);
+      expect(await refundsOf(placed.order.id)).toEqual([]);
+    }
+    report(
+      'two reconcile runs',
+      runs.map((r) => ({ checked: r.checked, paid: r.settled.paid ?? 0 })),
+    );
+  });
+
+  it('refund over the ceiling: the database rejects it', async () => {
+    const { order, payment } = await onlineOrder(await browser(app), newPhone());
+    await mock.complete(payment!.id, 'success');
+    await ipn(payment!.id);
+    const pay = await paymentRow(payment!.id);
+    const refund = (amount: number, status: 'pending' | 'failed' = 'pending', online = true) =>
+      prisma.refund.create({
+        data: {
+          orderId: order.id,
+          paymentId: online ? pay.id : null,
+          amount,
+          method: 'bkash',
+          status,
+        },
+      });
+    await expect(refund(pay.capturedAmount! + 1)).rejects.toThrow(/refundable amount/);
+    await refund(pay.capturedAmount! - 500);
+    await expect(refund(501)).rejects.toThrow(/refundable amount/);
+    await refund(500);
+    await refund(10_000, 'failed'); // failed refunds never count
+    // Without a payment (cash on delivery) the ceiling is the order total.
+    await expect(refund(order.total + 1, 'pending', false)).rejects.toThrow(/refundable amount/);
+    const sum = await prisma.refund.aggregate({
+      where: { paymentId: pay.id, status: { not: 'failed' } },
+      _sum: { amount: true },
+    });
+    expect(sum._sum.amount).toBe(pay.capturedAmount);
+  });
+
+  it('invariants: ledger matches live orders; refunds never exceed captured money', async () => {
+    const mismatches = await prisma.$queryRaw<Array<{ variant_id: string }>>`
+      WITH moved AS (
+        SELECT variant_id, -sum(delta)::int AS qty FROM inventory_movements
+        WHERE order_id IS NOT NULL GROUP BY variant_id),
+      ordered AS (
+        SELECT oi.variant_id, sum(oi.quantity)::int AS qty
+        FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE o.status <> 'cancelled' AND o.created_at >= ${new Date(START - 1000)}
+        GROUP BY oi.variant_id)
+      SELECT coalesce(m.variant_id, o.variant_id) AS variant_id
+      FROM moved m FULL JOIN ordered o ON o.variant_id = m.variant_id
+      WHERE coalesce(m.qty, 0) <> coalesce(o.qty, 0)`;
+    expect(mismatches).toEqual([]);
+    const lastMove = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT v.id FROM product_variants v
+      JOIN LATERAL (SELECT stock_after FROM inventory_movements m WHERE m.variant_id = v.id
+                    ORDER BY created_at DESC, id DESC LIMIT 1) m ON true
+      WHERE m.stock_after <> v.stock
+        AND EXISTS (SELECT 1 FROM inventory_movements o
+                    WHERE o.variant_id = v.id AND o.order_id IS NOT NULL)`;
+    expect(lastMove).toEqual([]);
+    const overRefunded = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT p.id FROM payments p JOIN refunds r ON r.payment_id = p.id AND r.status <> 'failed'
+      GROUP BY p.id HAVING sum(r.amount) > max(coalesce(p.captured_amount, 0))`;
+    expect(overRefunded).toEqual([]);
+    const wrongAuto = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT r.id FROM refunds r JOIN payments p ON p.id = r.payment_id
+      WHERE r.reason IN ('duplicate_payment', 'late_payment', 'amount_mismatch')
+        AND r.amount <> p.captured_amount`;
+    expect(wrongAuto).toEqual([]);
+    const counts = await prisma.$queryRaw<Array<{ reason: string; n: number }>>`
+      SELECT coalesce(reason, '-') AS reason, count(*)::int AS n FROM refunds GROUP BY 1 ORDER BY 1`;
+    report('refunds by reason', counts);
   });
 });

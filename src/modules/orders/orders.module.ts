@@ -50,6 +50,7 @@ import { OrdersQueryService } from './orders-query.service.js';
     AccessTokensService,
     OrderPaymentsService,
     OrdersQueryService,
+    IdempotencyService,
   ],
 })
 export class OrdersModule {}

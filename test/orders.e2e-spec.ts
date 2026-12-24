@@ -23,7 +23,11 @@ import {
   IdempotencyService,
 } from '../src/modules/orders/idempotency.service.js';
 import { createOrderSchema } from '../src/modules/orders/order-create.service.js';
-import { OrderExpiryService, SWEEP_JOB } from '../src/modules/orders/order-expiry.service.js';
+import { PaymentExpiryService, SWEEP_JOB } from '../src/modules/payments/payment-expiry.service.js';
+import {
+  PaymentReconciliationService,
+  RECONCILE_JOB,
+} from '../src/modules/payments/payment-reconciliation.service.js';
 import { type Browser, browser, newCustomer } from './helpers/customer.js';
 import { createTestPrisma, truncateAll } from './helpers/db.js';
 import request from 'supertest';
@@ -858,7 +862,7 @@ describe('unpaid online order expiry', () => {
         }),
       ).expect(201),
     );
-    const expiry = app.get(OrderExpiryService);
+    const expiry = app.get(PaymentExpiryService);
     nowMs = START + 31 * 60_000; // past due, inside the grace period
     expect(await expiry.sweep()).toBe(0);
     nowMs = START + 33 * 60_000;
@@ -892,16 +896,22 @@ describe('unpaid online order expiry', () => {
 });
 
 describe('expiry sweep (the safety net when a delayed job is lost)', () => {
-  it('/health/ready shows the last sweep time; an old one does not make it unready', async () => {
+  it('/health/ready shows the last sweep and reconcile times; an old one does not make it unready', async () => {
     const server = app.getHttpServer();
     const none = await request(server).get('/health/ready').expect(200);
     expect(none.body).toEqual({ status: 'ok', checks: { database: 'up', redis: 'up' }, jobs: {} });
     nowMs = START + 5 * 60_000;
-    await app.get(OrderExpiryService).sweep();
+    await app.get(PaymentExpiryService).sweep();
     const fresh = await request(server).get('/health/ready').expect(200);
     expect(fresh.body).toMatchObject({
       status: 'ok',
       jobs: { [SWEEP_JOB]: { lastRunAt: new Date(START + 5 * 60_000).toISOString() } },
+    });
+    nowMs = START + 6 * 60_000;
+    await app.get(PaymentReconciliationService).run();
+    expect((await request(server).get('/health/ready').expect(200)).body.jobs).toEqual({
+      [SWEEP_JOB]: { lastRunAt: new Date(START + 5 * 60_000).toISOString() },
+      [RECONCILE_JOB]: { lastRunAt: new Date(START + 6 * 60_000).toISOString() },
     });
     await redis.hset('jobs:last-run', SWEEP_JOB, '2020-01-01T00:00:00.000Z');
     const stale = await request(server).get('/health/ready').expect(200);
@@ -929,7 +939,7 @@ describe('expiry sweep (the safety net when a delayed job is lost)', () => {
     expect(await stockOf(v.id)).toBe(18);
 
     nowMs = START + 40 * 60_000;
-    await app.get(OrderExpiryService).sweep();
+    await app.get(PaymentExpiryService).sweep();
     const rows = await prisma.order.findMany({
       where: { id: { in: [overdue.id, paid.id, cancelled.id] } },
       include: { statusEvents: true },
@@ -1173,7 +1183,7 @@ describe('concurrency', () => {
   });
 
   it('cancel and expire in parallel on one overdue order (10 rounds) → released exactly once', async () => {
-    const expiry = app.get(OrderExpiryService);
+    const expiry = app.get(PaymentExpiryService);
     const coupon = await prisma.coupon.findUniqueOrThrow({ where: { code: 'FLAT100' } });
     const outcomes: string[] = [];
     // Expire starts 0–40 ms after the HTTP cancels, so either side wins in some rounds.
@@ -1203,7 +1213,7 @@ describe('concurrency', () => {
         expireAfter(round * 4, order.id),
       ]);
       const cancels = [c1, c2].filter((r) => r.status === 200).length;
-      const expires = [e1, e2].filter(Boolean).length;
+      const expires = [e1, e2].filter((e) => e === 'expired').length;
       expect([c1, c2].every((r) => r.status === 200 || r.status === 409)).toBe(true);
       expect(cancels + expires).toBe(1);
       outcomes.push(cancels ? 'cancel won' : 'expire won');

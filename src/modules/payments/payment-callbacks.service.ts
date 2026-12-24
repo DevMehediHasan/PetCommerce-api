@@ -17,14 +17,23 @@ export const RETURN_TOKEN_WINDOW_MS = 60 * 60_000;
 export function outcomeOf(result: SettleResult): PaymentOutcome {
   switch (result.kind) {
     case 'paid':
-      return 'success';
+      // Settled earlier; a cancelled order means this money is being refunded (late payment).
+      return result.order.status === 'cancelled' ? 'processing' : 'success';
     case 'failed':
     case 'cancelled':
       return result.kind;
     case 'not_found':
       return 'failed';
+    case 'revived':
+      return 'success';
+    case 'refund':
+      // duplicate: the order is paid; late: cancelled, money goes back; mismatch: not accepted.
+      return result.reason === 'duplicate_payment'
+        ? 'success'
+        : result.reason === 'amount_mismatch'
+          ? 'failed'
+          : 'processing';
     case 'review':
-      return result.reason === 'duplicate_payment' ? 'success' : 'processing';
     case 'pending':
       return 'processing';
   }

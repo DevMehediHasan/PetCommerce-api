@@ -102,7 +102,8 @@ export class PaymentRetryService {
       const result = await this.settlement.settle(payment.sessionId, 'retry', verified);
       if (
         result.kind === 'paid' ||
-        (result.kind === 'review' && result.reason === 'duplicate_payment')
+        result.kind === 'revived' ||
+        (result.kind === 'refund' && result.reason === 'duplicate_payment')
       ) {
         throw alreadyPaid();
       }

@@ -1,10 +1,29 @@
 import { Injectable, Module } from '@nestjs/common';
 
 import { PrismaService } from '../../core/prisma/prisma.service.js';
-import type { Prisma } from '../../generated/prisma/client.js';
+import type { Coupon, Prisma } from '../../generated/prisma/client.js';
 import type { CouponRecord } from '../pricing/pricing.js';
 
 type Db = Prisma.TransactionClient;
+
+function toRecord(row: Coupon): CouponRecord {
+  return {
+    id: row.id,
+    code: row.code.toUpperCase(),
+    description: row.description,
+    type: row.type,
+    value: row.value,
+    minOrderAmount: row.minOrderAmount,
+    maxDiscount: row.maxDiscount,
+    startsAt: row.startsAt,
+    endsAt: row.endsAt,
+    usageLimit: row.usageLimit,
+    usedCount: row.usedCount,
+    perCustomerLimit: row.perCustomerLimit,
+    firstOrderOnly: row.firstOrderOnly,
+    isActive: row.isActive,
+  };
+}
 
 /**
  * The coupons and coupon_redemptions tables. Order create/cancel call the tx methods inside
@@ -21,24 +40,13 @@ export class CouponsService {
     const row = await this.prisma.coupon.findFirst({
       where: { code: normalized, deletedAt: null },
     });
-    return row
-      ? {
-          id: row.id,
-          code: row.code.toUpperCase(),
-          description: row.description,
-          type: row.type,
-          value: row.value,
-          minOrderAmount: row.minOrderAmount,
-          maxDiscount: row.maxDiscount,
-          startsAt: row.startsAt,
-          endsAt: row.endsAt,
-          usageLimit: row.usageLimit,
-          usedCount: row.usedCount,
-          perCustomerLimit: row.perCustomerLimit,
-          firstOrderOnly: row.firstOrderOnly,
-          isActive: row.isActive,
-        }
-      : null;
+    return row ? toRecord(row) : null;
+  }
+
+  /** By id inside a transaction (order revive); deleted coupons do not exist. */
+  async findById(db: Db, id: string): Promise<CouponRecord | null> {
+    const row = await db.coupon.findFirst({ where: { id, deletedAt: null } });
+    return row ? toRecord(row) : null;
   }
 
   /** Live redemptions (cancelled orders release theirs) by this phone OR this user. */
