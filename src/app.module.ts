@@ -27,6 +27,7 @@ import { OtpModule } from './modules/otp/otp.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PetsModule } from './modules/pets/pets.module.js';
 import { ReviewsModule } from './modules/reviews/reviews.module.js';
+import { RevalidationModule } from './modules/revalidation/revalidation.module.js';
 import { SettingsModule } from './modules/settings/settings.module.js';
 import { SupportModule } from './modules/support/support.module.js';
 
@@ -53,6 +54,7 @@ export class AppModule {
         StorageModule,
         QueueModule,
         HealthModule,
+        RevalidationModule,
         SettingsModule,
         LocationsModule,
         CatalogModule,

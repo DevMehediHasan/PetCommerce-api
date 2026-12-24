@@ -409,6 +409,9 @@ model Media {
   height       Int
   bytes        Int
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Set when an entity stops using the image; the sweep deletes it 7 days later (cached pages
+  /// may still show it) if nothing references its URL by then. null = attached or never used.
+  detachedAt   DateTime?    @map("detached_at") @db.Timestamptz(3)
   ownerUser    User?        @relation(fields: [ownerUserId], references: [id], onDelete: SetNull)
   ownerAdmin   AdminUser?   @relation(fields: [ownerAdminId], references: [id], onDelete: SetNull)
 
@@ -463,6 +466,8 @@ model Category {
   isPetType      Boolean   @default(false) @map("is_pet_type")
   seoTitle       String?   @map("seo_title")
   seoDescription String?   @map("seo_description")
+  /// Optimistic lock: admin writes send the version they read (409 VERSION_CONFLICT otherwise).
+  version        Int       @default(1)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(3)
@@ -486,6 +491,8 @@ model Attribute {
   unit      String?
   /// Global display order: GET /attributes, product specs, attribute definitions.
   position  Int           @default(0)
+  /// Optimistic lock (options are edited through the attribute, so they share it).
+  version   Int           @default(1)
   createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -535,6 +542,8 @@ model Brand {
   logo        Json?
   description String?
   isFeatured  Boolean   @default(false) @map("is_featured")
+  /// Optimistic lock: admin writes send the version they read (409 VERSION_CONFLICT otherwise).
+  version     Int       @default(1)
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
@@ -574,6 +583,12 @@ model Product {
   soldCount             Int                      @default(0) @map("sold_count")
   /// to_tsvector('simple', name, brand, category + ancestor names, tags); written with raw SQL.
   searchVector          Unsupported("tsvector")? @map("search_vector")
+
+  /// Optimistic lock for admin edits. Bumped by every admin change to the product (tag
+  /// rename/merge/delete included), never by order/stock aggregate recomputes.
+  version     Int       @default(1)
+  /// First time the product went live; null = never public (a slug change then needs no redirect).
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
 
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -701,6 +716,26 @@ model SlugRedirect {
   @@unique([entityType, oldSlug])
   @@index([entityType, targetId])
   @@map("slug_redirects")
+}
+
+/// Storefront cache tags to revalidate, written in the SAME transaction as the change. One row
+/// per committed change (never merged into an existing row): a row is deleted only after a POST
+/// that started after it was claimed, i.e. after its transaction committed, succeeded.
+/// claim_token/claimed_until = a dispatcher's lease; an expired lease (crash) is claimed again.
+model RevalidationOutbox {
+  id            String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  tags          String[]
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  claimToken    String?   @map("claim_token") @db.Uuid
+  claimedUntil  DateTime? @map("claimed_until") @db.Timestamptz(3)
+  lastError     String?   @map("last_error")
+  /// The frontend refused the request (400/401/404: a configuration error). Kept, not retried.
+  deadAt        DateTime? @map("dead_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([nextAttemptAt], map: "revalidation_outbox_due_idx", where: raw("dead_at IS NULL"))
+  @@map("revalidation_outbox")
 }
 
 // ─── Inventory ───────────────────────────────────────────────────────────────────────────

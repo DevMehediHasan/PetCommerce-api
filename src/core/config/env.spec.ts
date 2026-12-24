@@ -96,6 +96,21 @@ describe('loadEnv', () => {
     ).toBe('https://shop.example/api/v1');
   });
 
+  it('revalidation: optional in development, required in production, secret with the URL', () => {
+    expect(loadEnv(valid).REVALIDATE_URL).toBeUndefined();
+    expect(() => loadEnv({ ...valid, NODE_ENV: 'production' })).toThrow(/REVALIDATE_URL/);
+    const url = 'http://127.0.0.1:3000/api/revalidate';
+    expect(() => loadEnv({ ...valid, REVALIDATE_URL: url })).toThrow(
+      /REVALIDATE_SECRET: is required when REVALIDATE_URL is set/,
+    );
+    expect(() => loadEnv({ ...valid, REVALIDATE_URL: url, REVALIDATE_SECRET: 'short' })).toThrow(
+      /REVALIDATE_SECRET: must be at least 32/,
+    );
+    expect(() => loadEnv({ ...valid, REVALIDATE_URL: 'ftp://x' })).toThrow(/REVALIDATE_URL/);
+    const ok = loadEnv({ ...valid, REVALIDATE_URL: url, REVALIDATE_SECRET: 'x'.repeat(32) });
+    expect(ok.REVALIDATE_URL).toBe(url);
+  });
+
   it('turnstile needs its secret key', () => {
     expect(() => loadEnv({ ...valid, CAPTCHA_PROVIDER: 'turnstile' })).toThrow(
       /TURNSTILE_SECRET_KEY/,

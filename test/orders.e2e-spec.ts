@@ -899,7 +899,12 @@ describe('expiry sweep (the safety net when a delayed job is lost)', () => {
   it('/health/ready shows the last sweep and reconcile times; an old one does not make it unready', async () => {
     const server = app.getHttpServer();
     const none = await request(server).get('/health/ready').expect(200);
-    expect(none.body).toEqual({ status: 'ok', checks: { database: 'up', redis: 'up' }, jobs: {} });
+    expect(none.body).toEqual({
+      status: 'ok',
+      checks: { database: 'up', redis: 'up' },
+      jobs: {},
+      revalidation: { pending: 0, retrying: 0, dead: 0 },
+    });
     nowMs = START + 5 * 60_000;
     await app.get(PaymentExpiryService).sweep();
     const fresh = await request(server).get('/health/ready').expect(200);

@@ -137,6 +137,16 @@ test/                   e2e tests
 - Validation errors: `422 VALIDATION_FAILED` with `details.fieldErrors` keyed by dotted path.
 - Errors never leak internals in production (5xx → `INTERNAL_ERROR` with a generic message).
 
+## Storefront revalidation
+
+Catalog writes put the affected Next.js cache tags into `revalidation_outbox` in the same
+transaction; a BullMQ job (and a sweep every 10 s) POSTs them to `REVALIDATE_URL` with
+`x-revalidate-secret: REVALIDATE_SECRET`, 64 tags per request. 5xx/timeouts are retried with
+backoff (forever); 400/401/404 mean a configuration error: the rows are kept as dead and
+`/health/ready` shows them (`revalidation.dead`). Without `REVALIDATE_URL` (development)
+revalidation is off: a startup warning, saves still succeed. Manual refresh:
+`POST /api/v1/admin/revalidate` (`cache.revalidate`).
+
 ## Security baseline
 
 - helmet headers, CORS limited to `FRONTEND_ORIGIN` (with credentials), JSON body limit 100 kB.

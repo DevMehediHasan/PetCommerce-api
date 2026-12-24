@@ -45,6 +45,7 @@ export class HealthController {
     status: 'ok';
     checks: Record<string, CheckStatus>;
     jobs: Record<string, { lastRunAt: string }>;
+    revalidation: { pending: number; retrying: number; dead: number } | null;
   }> {
     const [database, redis] = await Promise.all([
       withTimeout(this.prisma.$queryRaw`SELECT 1`).then(
@@ -64,6 +65,18 @@ export class HealthController {
     const jobs = Object.fromEntries(
       Object.entries(lastRuns).map(([job, lastRunAt]) => [job, { lastRunAt }]),
     );
-    return { status: 'ok', checks, jobs };
+    // Storefront revalidation outbox: retrying = the frontend is failing; dead = it refused the
+    // request (wrong REVALIDATE_SECRET/URL). Informational only.
+    const revalidation = await withTimeout(
+      this.prisma.$queryRaw<Array<{ pending: number; retrying: number; dead: number }>>`
+        SELECT count(*) FILTER (WHERE dead_at IS NULL)::int AS pending,
+               count(*) FILTER (WHERE dead_at IS NULL AND attempts > 0)::int AS retrying,
+               count(*) FILTER (WHERE dead_at IS NOT NULL)::int AS dead
+        FROM revalidation_outbox`,
+    ).then(
+      (rows) => rows[0] ?? null,
+      () => null,
+    );
+    return { status: 'ok', checks, jobs, revalidation };
   }
 }

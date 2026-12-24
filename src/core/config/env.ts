@@ -130,6 +130,15 @@ export const envSchema = z
     ADMIN_TOTP_ISSUER: optionalVar(z.string().trim().min(1).max(64)).transform(
       (value) => value ?? 'PetShop Admin',
     ),
+
+    /**
+     * The Next.js revalidate endpoint (server-to-server, e.g. http://127.0.0.1:3000/api/revalidate).
+     * Required in production; unset in development = storefront revalidation off (warning at
+     * startup; admin saves still succeed).
+     */
+    REVALIDATE_URL: optionalVar(z.url({ protocol: /^https?$/ })),
+    /** Sent as x-revalidate-secret; the same value as the frontend's REVALIDATE_SECRET. */
+    REVALIDATE_SECRET: optionalVar(secret(32)),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.COOKIE_SECURE) {
@@ -189,6 +198,20 @@ export const envSchema = z
         code: 'custom',
         path: ['ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS'],
         message: 'must differ from ADMIN_TOTP_ENCRYPTION_KEY (leave it empty outside a rotation)',
+      });
+    }
+    if (env.NODE_ENV === 'production' && !env.REVALIDATE_URL) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REVALIDATE_URL'],
+        message: 'is required in production (the storefront would never refresh its cache)',
+      });
+    }
+    if (env.REVALIDATE_URL && !env.REVALIDATE_SECRET) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REVALIDATE_SECRET'],
+        message: 'is required when REVALIDATE_URL is set',
       });
     }
     if (env.CAPTCHA_PROVIDER === 'turnstile' && !env.TURNSTILE_SECRET_KEY) {

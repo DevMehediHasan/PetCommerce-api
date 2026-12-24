@@ -191,6 +191,8 @@ async function seedCatalog(tx: Prisma.TransactionClient) {
       seoDescription: p.seo?.description,
       // Historic popularity from the mock; later changed only by delivered/returned orders.
       soldCount: p.soldCount,
+      // Mock products that are not drafts have been public (slug changes must redirect).
+      publishedAt: p.status === 'draft' ? null : new Date(p.createdAt),
       createdAt: new Date(p.createdAt),
       updatedAt: new Date(p.updatedAt),
     })),

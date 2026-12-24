@@ -20,6 +20,10 @@ export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
  *
  * `productIds` omitted = every product (seed, repair).
  *
+ * `only: 'search'` (category/brand rename or move, tag rename/merge/delete): just search_vector.
+ * The rows are locked first in id order, so two such writers (or one and an order) never
+ * deadlock on overlapping products.
+ *
  * `only: 'stock'` (order create/cancel/expiry): just the variant-derived columns, and a row is
  * written (and locked) only when a value actually changes — every order touches its products,
  * so unchanged rows must not serialize concurrent orders. Callers pass ids SORTED (lock order:
@@ -28,11 +32,12 @@ export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
 export async function recomputeProductAggregates(
   db: RawSqlClient,
   productIds?: readonly string[],
-  options: { only?: 'stock' } = {},
+  options: { only?: 'stock' | 'search' } = {},
 ): Promise<number> {
   const ids = productIds ? [...productIds] : null;
   if (ids && !ids.length) return 0;
   if (options.only === 'stock') return recomputeStockColumns(db, ids);
+  if (options.only === 'search') return recomputeSearchVector(db, ids);
   return db.$executeRaw`
     WITH target AS (
       SELECT id FROM products WHERE ${ids}::uuid[] IS NULL OR id = ANY(${ids}::uuid[])
@@ -112,4 +117,25 @@ async function recomputeStockColumns(db: RawSqlClient, ids: string[] | null): Pr
            p.default_variant_id)
         IS DISTINCT FROM (n.variant_count, n.in_stock, n.listing_price,
            n.listing_compare_at_price, n.default_variant_id)`;
+}
+
+/** The search_vector expression (same text as the full recompute above). */
+async function recomputeSearchVector(db: RawSqlClient, ids: string[] | null): Promise<number> {
+  if (ids) {
+    await db.$queryRaw`
+      SELECT id FROM products WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+  }
+  return db.$executeRaw`
+    UPDATE products p SET
+      search_vector =
+        setweight(to_tsvector('simple', p.name), 'A')
+        || setweight(to_tsvector('simple',
+             coalesce((SELECT b.name FROM brands b WHERE b.id = p.brand_id), '')), 'A')
+        || setweight(to_tsvector('simple',
+             coalesce((SELECT string_agg(a.name, ' ' ORDER BY a.path)
+                         FROM categories c
+                         JOIN categories a ON a.path = c.path OR starts_with(c.path, a.path || '/')
+                        WHERE c.id = p.category_id), '')), 'B')
+        || setweight(to_tsvector('simple', array_to_string(p.tags, ' ')), 'B')
+    WHERE ${ids}::uuid[] IS NULL OR p.id = ANY(${ids}::uuid[])`;
 }
