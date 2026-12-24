@@ -39,6 +39,23 @@ export const storageEnvShape = {
   STORAGE_FORCE_PATH_STYLE: optionalVar(bool).transform((value) => value ?? false),
 };
 
+const KEY_HELP =
+  'must be 32 random bytes, base64-encoded ' +
+  "(generate: node -e \"console.log(require('node:crypto').randomBytes(32).toString('base64'))\")";
+
+/** A 32-byte key given as base64 (decoded to a Buffer). */
+const base64Key32 = z
+  .string({ error: `is required: ${KEY_HELP}` })
+  .trim()
+  .transform((value, ctx) => {
+    const bytes = /^[A-Za-z0-9+/]+={0,2}$/.test(value) ? Buffer.from(value, 'base64') : null;
+    if (!bytes || bytes.length !== 32) {
+      ctx.addIssue({ code: 'custom', message: KEY_HELP });
+      return z.NEVER;
+    }
+    return bytes;
+  });
+
 const trustProxy = z
   .string()
   .trim()
@@ -104,6 +121,15 @@ export const envSchema = z
     PUBLIC_API_URL: optionalVar(z.url().transform((value) => value.replace(/\/+$/, ''))),
     /** Run background job workers (order expiry, sweeps) in this process. */
     JOBS_ENABLED: optionalVar(bool).transform((value) => value ?? true),
+
+    /** Encrypts admin TOTP secrets at rest (AES-256-GCM). 32 random bytes, base64. */
+    ADMIN_TOTP_ENCRYPTION_KEY: base64Key32,
+    /** The previous key during a key rotation (secrets encrypted with it still decrypt). */
+    ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS: optionalVar(base64Key32),
+    /** Issuer shown in the authenticator app. */
+    ADMIN_TOTP_ISSUER: optionalVar(z.string().trim().min(1).max(64)).transform(
+      (value) => value ?? 'PetShop Admin',
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.COOKIE_SECURE) {
@@ -153,6 +179,16 @@ export const envSchema = z
         code: 'custom',
         path: ['STORAGE_PUBLIC_URL'],
         message: 'must be https in production',
+      });
+    }
+    if (
+      env.ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS &&
+      env.ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS.equals(env.ADMIN_TOTP_ENCRYPTION_KEY)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS'],
+        message: 'must differ from ADMIN_TOTP_ENCRYPTION_KEY (leave it empty outside a rotation)',
       });
     }
     if (env.CAPTCHA_PROVIDER === 'turnstile' && !env.TURNSTILE_SECRET_KEY) {

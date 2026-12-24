@@ -1254,23 +1254,32 @@ model RolePermission {
 
 /// Staff account (one role each). Separate from customers: own table, sessions and cookie.
 model AdminUser {
-  id               String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  email            String    @unique @db.Citext
-  name             String
-  passwordHash     String    @map("password_hash")
-  roleId           String    @map("role_id") @db.Uuid
-  /// TOTP secret, encrypted by the app (key from env, added in B5a).
-  totpSecretEnc    Bytes?    @map("totp_secret_enc")
-  totpEnabledAt    DateTime? @map("totp_enabled_at") @db.Timestamptz(3)
-  isActive         Boolean   @default(true) @map("is_active")
-  failedLoginCount Int       @default(0) @map("failed_login_count")
-  lockedUntil      DateTime? @map("locked_until") @db.Timestamptz(3)
-  lastLoginAt      DateTime? @map("last_login_at") @db.Timestamptz(3)
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  role             Role      @relation(fields: [roleId], references: [id])
+  id                   String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  email                String    @unique @db.Citext
+  name                 String
+  passwordHash         String    @map("password_hash")
+  roleId               String    @map("role_id") @db.Uuid
+  /// TOTP secret, AES-256-GCM with ADMIN_TOTP_ENCRYPTION_KEY (src/modules/admin/totp-crypto.ts).
+  totpSecretEnc        Bytes?    @map("totp_secret_enc")
+  /// Secret of an enrollment not confirmed yet; the active secret is untouched until confirm.
+  totpPendingSecretEnc Bytes?    @map("totp_pending_secret_enc")
+  totpEnabledAt        DateTime? @map("totp_enabled_at") @db.Timestamptz(3)
+  /// Highest TOTP time step accepted so far: a code (time step) is accepted only once.
+  totpLastUsedStep     BigInt?   @map("totp_last_used_step")
+  isActive             Boolean   @default(true) @map("is_active")
+  /// Wrong password, TOTP, recovery code and re-auth; reset only when 2FA passes.
+  failedLoginCount     Int       @default(0) @map("failed_login_count")
+  lockedUntil          DateTime? @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt          DateTime? @map("last_login_at") @db.Timestamptz(3)
+  passwordChangedAt    DateTime? @map("password_changed_at") @db.Timestamptz(3)
+  /// Set for generated/temporary passwords: only the password change is allowed until done.
+  mustChangePassword   Boolean   @default(false) @map("must_change_password")
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  role                 Role      @relation(fields: [roleId], references: [id])
 
   sessions           AdminSession[]
+  recoveryCodes      AdminRecoveryCode[]
   media              Media[]
   auditLogs          AuditLog[]
   inventoryMovements InventoryMovement[]
@@ -1288,9 +1297,16 @@ model AdminSession {
   id             String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
   adminUserId    String    @map("admin_user_id") @db.Uuid
   tokenHash      String    @unique @map("token_hash")
+  /// Absolute expiry (pre-2FA: 10 min; full: 12 h from 2FA). Idle limit: last_activity_at.
   expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Written at most once a minute.
   lastActivityAt DateTime  @default(now()) @map("last_activity_at") @db.Timestamptz(3)
+  /// null = password checked, 2FA still due (enroll or verify).
+  mfaVerifiedAt  DateTime? @map("mfa_verified_at") @db.Timestamptz(3)
+  /// Last password + TOTP re-check (sensitive actions need it within 5 minutes).
+  reauthAt       DateTime? @map("reauth_at") @db.Timestamptz(3)
   ipHash         String?   @map("ip_hash")
+  ip             String?   @db.Inet
   userAgent      String?   @map("user_agent")
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
@@ -1299,6 +1315,19 @@ model AdminSession {
   @@index([adminUserId])
   @@index([expiresAt])
   @@map("admin_sessions")
+}
+
+/// One-time 2FA recovery codes (≥ 80 bit), HMAC-SHA256 with HASH_PEPPER; single use.
+model AdminRecoveryCode {
+  id          String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  adminUserId String    @map("admin_user_id") @db.Uuid
+  codeHash    String    @unique @map("code_hash")
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  adminUser   AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([adminUserId])
+  @@map("admin_recovery_codes")
 }
 
 // ─── Audit log ───────────────────────────────────────────────────────────────────────────
@@ -1312,7 +1341,11 @@ model AuditLog {
   entityId    String?    @map("entity_id")
   before      Json?
   after       Json?
+  /// system = CLI / background job (admin_user_id null).
+  actorType   ActorType  @default(admin) @map("actor_type")
   ipHash      String?    @map("ip_hash")
+  /// Raw client IP (staff accountability, failed logins).
+  ip          String?    @db.Inet
   userAgent   String?    @map("user_agent")
   requestId   String?    @map("request_id")
   createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)

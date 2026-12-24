@@ -80,6 +80,32 @@ describe('log redaction', () => {
     expect(text).toContain('PS-KEPT');
   });
 
+  it('redacts admin login secrets: password, TOTP code, recovery codes, temp password', () => {
+    const { logger, output } = capture();
+    logger.warn({
+      body: { email: 'S3cr3t-mail@x.test', password: 'S3cr3t-pw-1', code: '918273' },
+      reauth: { password: 'S3cr3t-pw-2', recoveryCode: 'S3CR-ETRC-0001-AAAA' },
+      result: { recoveryCodes: ['S3CR-ETRC-0002-BBBB'], temporaryPassword: 'S3cr3t-tmp-1' },
+      enroll: { secret: 'S3CR3TBASE32', otpauthUri: 'otpauth://totp/x?secret=S3CR3TBASE33' },
+      action: 'admin.login',
+    });
+    const text = output();
+    for (const secret of [
+      'S3cr3t-mail',
+      'S3cr3t-pw-1',
+      'S3cr3t-pw-2',
+      '918273',
+      'S3CR-ETRC-0001-AAAA',
+      'S3CR-ETRC-0002-BBBB',
+      'S3cr3t-tmp-1',
+      'S3CR3TBASE32',
+      'S3CR3TBASE33',
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+    expect(text).toContain('admin.login');
+  });
+
   it('HTTP request lines carry no headers or body (Idempotency-Key, tokens)', () => {
     const { logger, output } = capture({ serializers: HTTP_SERIALIZERS });
     logger.info({

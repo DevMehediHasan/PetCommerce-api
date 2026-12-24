@@ -8,6 +8,7 @@ const valid = {
   FRONTEND_ORIGIN: 'http://localhost:3000/',
   HASH_PEPPER: 'x'.repeat(32),
   INTERNAL_API_KEY: 'k'.repeat(32),
+  ADMIN_TOTP_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
   STORAGE_ENDPOINT: 'http://127.0.0.1:9000',
   STORAGE_BUCKET: 'petshop-media',
   STORAGE_ACCESS_KEY: 'access',
@@ -23,6 +24,23 @@ describe('loadEnv', () => {
     expect(env.FRONTEND_ORIGIN).toBe('http://localhost:3000');
     expect(env.TRUST_PROXY).toBe('loopback');
     expect(env.COOKIE_SECURE).toBe(true);
+  });
+
+  it('requires ADMIN_TOTP_ENCRYPTION_KEY as exactly 32 base64-encoded bytes', () => {
+    const without: Record<string, string> = { ...valid };
+    delete without.ADMIN_TOTP_ENCRYPTION_KEY;
+    expect(() => loadEnv(without)).toThrow(/ADMIN_TOTP_ENCRYPTION_KEY: is required: must be 32/);
+    for (const bad of ['', 'not base64!', Buffer.alloc(16).toString('base64')]) {
+      expect(() => loadEnv({ ...valid, ADMIN_TOTP_ENCRYPTION_KEY: bad })).toThrow(
+        /ADMIN_TOTP_ENCRYPTION_KEY: must be 32 random bytes, base64-encoded/,
+      );
+    }
+    const env = loadEnv(valid);
+    expect(env.ADMIN_TOTP_ENCRYPTION_KEY.length).toBe(32);
+    expect(env.ADMIN_TOTP_ISSUER).toBe('PetShop Admin');
+    expect(() =>
+      loadEnv({ ...valid, ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS: valid.ADMIN_TOTP_ENCRYPTION_KEY }),
+    ).toThrow(/ADMIN_TOTP_ENCRYPTION_KEY_PREVIOUS: must differ/);
   });
 
   it('converts a numeric TRUST_PROXY to a hop count', () => {

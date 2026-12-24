@@ -14,6 +14,7 @@ import { StorageModule } from './core/storage/storage.service.js';
 import { QueueModule } from './core/queue/queue.service.js';
 import { type Clock, ClockModule } from './core/time/clock.js';
 import { AddressesModule } from './modules/addresses/addresses.module.js';
+import { AdminModule } from './modules/admin/admin.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CartModule } from './modules/cart/cart.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
@@ -67,6 +68,7 @@ export class AppModule {
         CartModule,
         OrdersModule,
         PaymentsModule.forRoot(env),
+        AdminModule,
       ],
     };
   }

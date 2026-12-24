@@ -6,6 +6,7 @@ export const PERMISSIONS = {
   'dashboard.read': 'View dashboard statistics',
   'products.read': 'View products, variants and stock',
   'products.write': 'Create, edit and archive products, variants and images',
+  'products.pricing': 'Set prices, compare-at prices and initial stock (variant create)',
   'categories.write': 'Manage categories',
   'attributes.write': 'Manage attributes and options',
   'brands.write': 'Manage brands',
@@ -27,6 +28,7 @@ export const PERMISSIONS = {
   'settings.write': 'Change store settings',
   'admin_users.manage': 'Manage admin users',
   'audit_logs.read': 'Read the audit log',
+  'cache.revalidate': 'Trigger storefront cache revalidation by hand',
 } as const;
 
 export type PermissionCode = keyof typeof PERMISSIONS;

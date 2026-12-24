@@ -77,6 +77,14 @@ export const ErrorCode = {
 
   // Support (mock: support.ts)
   CONTACT_RATE_LIMITED: 'CONTACT_RATE_LIMITED',
+
+  // Admin auth (backend-defined; the admin panel is built against these)
+  TOTP_REQUIRED: 'TOTP_REQUIRED',
+  TOTP_ENROLLMENT_REQUIRED: 'TOTP_ENROLLMENT_REQUIRED',
+  INVALID_TOTP_CODE: 'INVALID_TOTP_CODE',
+  REAUTH_REQUIRED: 'REAUTH_REQUIRED',
+  PASSWORD_CHANGE_REQUIRED: 'PASSWORD_CHANGE_REQUIRED',
+  LAST_ADMIN: 'LAST_ADMIN',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

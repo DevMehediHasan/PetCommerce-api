@@ -47,6 +47,9 @@ export const TEST_OTP_CODE = '123456';
 /** Fixed fake key for the e2e tests (the real one lives in .env). */
 export const TEST_INTERNAL_API_KEY = 'test-internal-key-test-internal-key-0001';
 
+/** Fixed fake TOTP encryption key for the e2e tests (32 bytes, base64; never a real one). */
+export const TEST_TOTP_KEY = Buffer.alloc(32, 7).toString('base64');
+
 /** Test configuration; override per suite (e.g. unreachable services for failure paths). */
 export function testEnv(overrides: Record<string, string> = {}): Env {
   return loadEnv({
@@ -57,6 +60,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     FRONTEND_ORIGIN: TEST_ORIGIN,
     HASH_PEPPER: 'test-pepper-test-pepper-test-pepper!!',
     INTERNAL_API_KEY: TEST_INTERNAL_API_KEY,
+    ADMIN_TOTP_ENCRYPTION_KEY: TEST_TOTP_KEY,
     OTP_DEV_FIXED_CODE: TEST_OTP_CODE,
     COOKIE_SECURE: 'false',
     ...testStorage,

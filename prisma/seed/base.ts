@@ -97,15 +97,19 @@ export async function seedBase(prisma: PrismaClient): Promise<Record<string, num
       create: { code, name: role.name },
       update: { name: role.name },
     });
-    // Adds the default grants; never removes a grant an admin added later.
+    // The code (src/modules/admin/permissions.ts) is the source of truth: the DB mirror is
+    // synced exactly, so a grant removed in code disappears here too.
+    const granted = role.permissions.map((permission) => permissionIds.get(permission)!);
+    await prisma.rolePermission.deleteMany({
+      where: { roleId: saved.id, permissionId: { notIn: granted } },
+    });
     await prisma.rolePermission.createMany({
-      data: role.permissions.map((permission) => ({
-        roleId: saved.id,
-        permissionId: permissionIds.get(permission)!,
-      })),
+      data: granted.map((permissionId) => ({ roleId: saved.id, permissionId })),
       skipDuplicates: true,
     });
   }
+  // Permissions no longer in the code (their grants cascade).
+  await prisma.permission.deleteMany({ where: { code: { notIn: Object.keys(PERMISSIONS) } } });
 
   await prisma.setting.createMany({
     data: Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({ key, value: value as object })),

@@ -87,6 +87,23 @@ credentials when the volume is first created: changing them later needs `docker 
 | `pnpm seed:base`      | Reference data (production-safe)                                   |
 | `pnpm seed:demo`      | Mock shop + demo logins (development only)                         |
 | `pnpm storage:init`   | Create the dev upload bucket (development only)                    |
+| `pnpm admin …`        | Admin CLI: create the first admin, reset 2FA, unlock (see below)   |
+
+### Admin accounts
+
+Admins log in with email + password and a mandatory authenticator app (TOTP); the first login
+sets it up and shows 10 one-time recovery codes. `ADMIN_TOTP_ENCRYPTION_KEY` (32 random bytes,
+base64) must be set or the API does not start.
+
+```sh
+pnpm admin create --email owner@shop.example --name "Shop Owner"   # hidden password prompt
+pnpm admin create --email ops@shop.example --name "Ops" --role manager --generate  # temp password
+pnpm admin reset-2fa --email owner@shop.example   # lost authenticator: enroll again at next login
+pnpm admin unlock --email owner@shop.example      # clear a login lock
+```
+
+In production (no dev dependencies) run the built file: `node --env-file=.env dist/cli/admin-cli.js
+create …`. Demo admins (`pnpm seed:demo`) never exist in production.
 
 ## Layout
 
