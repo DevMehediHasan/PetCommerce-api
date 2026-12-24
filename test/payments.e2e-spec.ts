@@ -11,6 +11,7 @@ import { API_PREFIX, createApp } from '../src/bootstrap.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { MockGateway } from '../src/modules/payments/gateway/mock.gateway.js';
 import { PaymentExpiryService } from '../src/modules/payments/payment-expiry.service.js';
+import { PaymentSettlementService } from '../src/modules/payments/payment-settlement.service.js';
 import { PaymentReconciliationService } from '../src/modules/payments/payment-reconciliation.service.js';
 import { type Browser, browser, newCustomer } from './helpers/customer.js';
 import { createTestPrisma, truncateAll } from './helpers/db.js';
@@ -411,14 +412,14 @@ describe('callbacks are only hints', () => {
       reviewReason: null,
       capturedAmount: order.total - 100,
     });
-    expect(await refundsOf(order.id)).toMatchObject([
-      {
-        paymentId: pay.id,
-        amount: order.total - 100,
-        status: 'pending',
-        reason: 'amount_mismatch',
-      },
-    ]);
+    const refunds = await refundsOf(order.id);
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0]).toMatchObject({
+      paymentId: pay.id,
+      amount: pay.capturedAmount,
+      status: 'pending',
+      reason: 'amount_mismatch',
+    });
     expect((await orderRow(order.id)).paymentStatus).toBe('failed');
     const back = await returnFrom(payment!.id).expect(303);
     expect(new URL(back.headers.location!).pathname).toBe('/payment/failed');
@@ -736,6 +737,36 @@ describe('expiry, reconciliation and late payments', () => {
       );
     }
     report('settle vs expire ×10', outcomes);
+  });
+
+  it('paid at the gateway BEFORE expiry starts, no IPN/return, settle in parallel ×10: never released', async () => {
+    const shared = await variant(100);
+    const outcomes: string[] = [];
+    for (let round = 0; round < 10; round++) {
+      nowMs = START;
+      const { order, payment } = await onlineOrder(await browser(app), newPhone(), {
+        variantId: shared.id,
+      });
+      await mock.complete(payment!.id, 'success'); // paid; the IPN never arrives
+      nowMs = DUE + 5 * 60_000;
+      const [expired, settled] = await Promise.all([
+        expiry().expire(order.id),
+        sleep(round % 5).then(() =>
+          app.get(PaymentSettlementService).settle(payment!.id, 'reconcile'),
+        ),
+      ]);
+      const row = await orderRow(order.id);
+      const moves = await movesOf(order.id);
+      expect(row).toMatchObject({ status: 'confirmed', paymentStatus: 'paid' });
+      expect(row.statusEvents.map((e) => e.status)).toEqual(['pending', 'confirmed']);
+      expect(moves.filter((m) => m.reason === 'payment_expired')).toEqual([]);
+      expect(moves.filter((m) => m.reason === 'payment_revived')).toEqual([]);
+      expect(expired).toBe('paid');
+      expect(await refundsOf(order.id)).toEqual([]);
+      expect(await stockOf(shared.id)).toBe(99 - round);
+      outcomes.push(`${expired}/${settled.kind}`);
+    }
+    report('paid before expiry ×10', outcomes);
   });
 
   it('gateway down: not expired before due + 2 h; expired after; reconciliation then revives or refunds', async () => {
