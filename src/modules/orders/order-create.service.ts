@@ -23,13 +23,18 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { CartService } from '../cart/cart.service.js';
 import { recomputeProductAggregates } from '../catalog/product-aggregates.js';
 import { CouponsService } from '../coupons/coupons.service.js';
-import { LocationsService } from '../locations/locations.service.js';
-import { OtpService } from '../otp/otp.service.js';
+import { type AreaPath, LocationsService } from '../locations/locations.service.js';
+import { OtpService, type VerificationClaim } from '../otp/otp.service.js';
 import type { PricingResult } from '../pricing/pricing.service.js';
 import { PricingService } from '../pricing/pricing.service.js';
 import { SettingsService } from '../settings/settings.service.js';
 import { AccessTokensService } from './access-tokens.service.js';
-import { fingerprintOf, IDEMPOTENCY_KEY, IdempotencyService } from './idempotency.service.js';
+import {
+  fingerprintOf,
+  IDEMPOTENCY_KEY,
+  type IdempotencyClaim,
+  IdempotencyService,
+} from './idempotency.service.js';
 import { OrderExpiryService } from './order-expiry.service.js';
 import { lockKeys, sortedUnique } from './order-locks.js';
 import { ORDER_INCLUDE, toOrder } from './order-mappers.js';
@@ -141,9 +146,9 @@ export class OrderCreateService {
     if (claim.kind === 'replayed') return claim.result;
 
     try {
-      return await this.place(claim.id, body, context);
+      return await this.place(claim, body, context);
     } catch (error) {
-      await this.idempotency.release(claim.id).catch(() => undefined);
+      await this.idempotency.release(claim).catch(() => undefined);
       throw error;
     }
   }
@@ -179,7 +184,7 @@ export class OrderCreateService {
   }
 
   private async place(
-    claimId: string,
+    claim: IdempotencyClaim,
     body: CreateOrderInput,
     { user, request }: OrderContext,
   ): Promise<CreateOrderResponse> {
@@ -205,23 +210,77 @@ export class OrderCreateService {
     }
 
     // Phone proof: the logged-in account's own (OTP-verified) number, or an OTP for this order.
-    // COD requires it; online orders record it when present. Checked now, used up after commit.
+    // COD requires it; online orders record it when present. The token is claimed atomically
+    // now (one token → one order), released if the order fails, used up after the commit.
     const online = body.paymentMethod !== 'cod';
     const ownPhone = user?.phoneVerified === true && user.phone === phone;
-    let tokenToConsume: string | null = null;
+    let otpClaim: VerificationClaim | null = null;
     if (!ownPhone) {
       if (!online) {
-        await this.otp.assertVerified(body.phoneVerificationToken ?? '', 'checkout', phone);
-        tokenToConsume = body.phoneVerificationToken!;
+        otpClaim = await this.otp.claimVerification(
+          body.phoneVerificationToken ?? '',
+          'checkout',
+          phone,
+        );
       } else if (body.phoneVerificationToken) {
-        tokenToConsume = await this.otp
-          .assertVerified(body.phoneVerificationToken, 'checkout', phone)
-          .then(() => body.phoneVerificationToken!)
-          .catch(() => null);
+        otpClaim = await this.otp
+          .claimVerification(body.phoneVerificationToken, 'checkout', phone)
+          .catch((error: unknown) => {
+            if (error instanceof AppException && error.code === ErrorCode.PHONE_NOT_VERIFIED) {
+              return null; // optional for online orders
+            }
+            throw error;
+          });
       }
     }
-    const phoneVerified = ownPhone || tokenToConsume !== null;
 
+    let placed: Awaited<ReturnType<OrderCreateService['commitOrder']>>;
+    try {
+      placed = await this.commitOrder(
+        claim,
+        body,
+        { user, request },
+        {
+          ip,
+          area,
+          online,
+          phoneVerified: ownPhone || otpClaim !== null,
+        },
+      );
+    } catch (error) {
+      if (otpClaim) await this.otp.releaseVerification(otpClaim).catch(() => undefined);
+      throw error;
+    }
+    const { result, lines } = placed;
+
+    // After commit (best effort; nothing here can undo the order).
+    if (otpClaim) {
+      await this.otp
+        .consumeVerification(otpClaim)
+        .catch((error: Error) => this.logger.warn(`OTP token not used up: ${error.message}`));
+    }
+    if (result.paymentDueAt) await this.expiry.schedule(result.order.id, result.paymentDueAt);
+    if (!online && body.source === 'cart' && user) {
+      await this.cart
+        .removeOrdered(
+          user.id,
+          lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
+        )
+        .catch((error: Error) => this.logger.warn(`Saved cart not updated: ${error.message}`));
+    }
+    return { order: result.order, accessToken: result.accessToken, payment: result.payment };
+  }
+
+  /** Pricing preview + the order transaction. Throws on every business error (nothing kept). */
+  private async commitOrder(
+    claim: IdempotencyClaim,
+    body: CreateOrderInput,
+    { user, request }: OrderContext,
+    facts: { ip: string; area: AreaPath; online: boolean; phoneVerified: boolean },
+  ) {
+    const { ip, area, online, phoneVerified } = facts;
+    const address = body.shippingAddress;
+    const phone = address.phone;
     // Preview pricing (no locks): every error the customer can fix is reported before the tx.
     const priced = await this.pricing.price(
       { items: body.items, couponCode: body.couponCode, zone: area.shippingZone },
@@ -409,7 +468,7 @@ export class OrderCreateService {
       });
 
       // g. The key now answers with this order.
-      await this.idempotency.complete(tx, claimId, order.id);
+      await this.idempotency.complete(tx, claim, order.id);
 
       const full = await tx.order.findUniqueOrThrow({
         where: { id: order.id },
@@ -418,20 +477,7 @@ export class OrderCreateService {
       return { order: toOrder(full), accessToken, payment, paymentDueAt };
     });
 
-    // After commit (best effort; nothing here can undo the order).
-    if (tokenToConsume) {
-      await this.otp.consume(tokenToConsume, 'checkout', phone).catch(() => undefined);
-    }
-    if (result.paymentDueAt) await this.expiry.schedule(result.order.id, result.paymentDueAt);
-    if (!online && body.source === 'cart' && user) {
-      await this.cart
-        .removeOrdered(
-          user.id,
-          lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
-        )
-        .catch((error: Error) => this.logger.warn(`Saved cart not updated: ${error.message}`));
-    }
-    return { order: result.order, accessToken: result.accessToken, payment: result.payment };
+    return { result, lines };
   }
 
   /** Errors the customer must fix (mock order): empty, cart changed, coupon, expected total. */

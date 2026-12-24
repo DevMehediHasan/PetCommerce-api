@@ -13,9 +13,9 @@ import type { Prisma } from '../../generated/prisma/client.js';
  *   5. products rows, by product id ASC          — recomputeProductAggregates(…, { only: 'stock' })
  *
  * Order create has no existing order row (it inserts one), so it goes 1 → 3 → 4 → 5, then
- * marks its own idempotency row completed. That row is in_progress (claimed in an earlier,
- * committed transaction) and nobody else locks it until its 60 s claim lock runs out, which is
- * longer than the order transaction's 20 s timeout, so this late update cannot form a cycle.
+ * marks its own idempotency row completed (fenced by its claim's locked_until). A replay or
+ * takeover holds that row before reaching any of 1–5 and a takeover touches none of 3–5, so
+ * this late update cannot close a cycle: one side simply waits for the other's commit.
  * Admin stock edits (B5a) must follow 3 → 5 as well.
  */
 export async function lockKeys(tx: Prisma.TransactionClient, keys: Iterable<string>) {

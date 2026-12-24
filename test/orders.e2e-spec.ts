@@ -16,6 +16,12 @@ import type {
 } from '../src/contract/types/index.js';
 import { createApp } from '../src/bootstrap.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
+import {
+  fingerprintOf,
+  IDEMPOTENCY_LOCK_SECONDS,
+  IdempotencyService,
+} from '../src/modules/orders/idempotency.service.js';
+import { createOrderSchema } from '../src/modules/orders/order-create.service.js';
 import { OrderExpiryService } from '../src/modules/orders/order-expiry.service.js';
 import { type Browser, browser, newCustomer } from './helpers/customer.js';
 import { createTestPrisma, truncateAll } from './helpers/db.js';
@@ -97,6 +103,13 @@ const tally = (responses: Response[]) => {
   return out;
 };
 
+/** Prints a concurrency outcome when ORDERS_REPORT=1 (for the phase summary). */
+const report = (name: string, value: unknown) => {
+  if (process.env.ORDERS_REPORT) {
+    process.stdout.write(`[concurrency] ${name}: ${JSON.stringify(value)}\n`);
+  }
+};
+
 beforeAll(async () => {
   prisma = createTestPrisma();
   await truncateAll(prisma);
@@ -125,13 +138,13 @@ beforeAll(async () => {
     areaId: outside.id,
   };
 
-  // Variants of live products, priced ৳100–৳900, one per product (tests never share one).
+  // Variants of live products priced ৳200–৳1,500 (so ≤ 10 units reach ৳2,000); every test takes its own (never shared).
   const candidates = await prisma.$queryRaw<PoolVariant[]>`
-    SELECT DISTINCT ON (p.id) v.id, v.product_id AS "productId", v.price
+    SELECT v.id, v.product_id AS "productId", v.price
     FROM product_variants v JOIN products p ON p.id = v.product_id
     WHERE p.status = 'active' AND p.deleted_at IS NULL AND v.deleted_at IS NULL
-      AND v.price BETWEEN 10000 AND 90000
-    ORDER BY p.id, v.id`;
+      AND v.price BETWEEN 20000 AND 150000
+    ORDER BY v.id`;
   await prisma.productVariant.updateMany({
     where: { id: { in: candidates.map((c) => c.id) } },
     data: { stock: 100 },
@@ -144,7 +157,7 @@ beforeAll(async () => {
   ).body as CartQuote;
   const ok = new Set(quote.items.filter((i) => !i.issue).map((i) => i.variantId));
   pool = candidates.filter((c) => ok.has(c.id));
-  expect(pool.length).toBeGreaterThan(30);
+  expect(pool.length).toBeGreaterThan(60);
 }, 120_000);
 
 beforeEach(async () => {
@@ -524,6 +537,88 @@ describe('POST /orders', () => {
   });
 });
 
+describe('phone verification token: one token, one order', () => {
+  it('a business error releases the claim: the same token then places the order', async () => {
+    const b = await browser(app);
+    const phone = newPhone();
+    const v = await variant(10);
+    const token = await checkoutToken(b, phone);
+    const items = [{ variantId: v.id, quantity: 1 }];
+    // Fails before the transaction (changed total) …
+    await place(
+      b,
+      orderBody(phone, items, { phoneVerificationToken: token, expectedTotal: 1 }),
+    ).expect(409);
+    // … and inside it (online order over the per-variant cap: rolled back).
+    await place(
+      b,
+      orderBody(phone, [{ variantId: v.id, quantity: 6 }], {
+        phoneVerificationToken: token,
+        paymentMethod: 'bkash',
+      }),
+    ).expect(409);
+    expect(await stockOf(v.id)).toBe(10);
+    const key = randomUUID();
+    const body = orderBody(phone, items, { phoneVerificationToken: token });
+    const first = created(await place(b, body, key).expect(201));
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: first.order.id } })).phoneVerified,
+    ).toBe(true);
+    // Replay needs no token again (it was used up): same order, new access token.
+    const replay = created(await place(b, body, key).expect(201));
+    expect(replay.order.id).toBe(first.order.id);
+    expect(replay.accessToken).not.toBe(first.accessToken);
+    // A new checkout with the used token is refused.
+    expect((await place(b, body)).status).toBe(403);
+    expect(await prisma.order.count({ where: { phone } })).toBe(1);
+  });
+});
+
+describe('staff and fraud fields never reach customers', () => {
+  it('no internal_note, customer_ip, user agent, cancelled reason in any customer response', async () => {
+    const { b, phone } = await customer();
+    const v = await variant(10);
+    const key = randomUUID();
+    const body = orderBody(phone, [{ variantId: v.id, quantity: 1 }]);
+    const res = await place(b, body, key).set('User-Agent', 'UA-SECRET-123').expect(201);
+    const { order, accessToken } = created(res);
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { internalNote: 'STAFF-ONLY-NOTE', customerIp: '203.0.113.77' },
+    });
+    const row = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(row.userAgent).toBe('UA-SECRET-123');
+    const guest = await browser(app);
+    const bodies = [
+      res.body,
+      (await place(b, body, key).expect(201)).body, // replay
+      (await b.get('/me/orders').expect(200)).body,
+      (await b.get(`/me/orders/${order.orderNumber}`).expect(200)).body,
+      (await guest.post('/orders/access', { accessToken }).expect(200)).body,
+      (await guest.post('/orders/track', { orderNumber: order.orderNumber, phone }).expect(200))
+        .body,
+      (await b.post(`/me/orders/${order.orderNumber}/cancel`).expect(200)).body,
+    ];
+    const forbidden = [
+      'STAFF-ONLY-NOTE',
+      '203.0.113.77',
+      'UA-SECRET-123',
+      'internalNote',
+      'customerIp',
+      'userAgent',
+      'phoneVerified',
+      'cancelledReason',
+      'cancelled_by_customer',
+    ];
+    for (const json of bodies.map((x) => JSON.stringify(x))) {
+      for (const word of forbidden) expect(json).not.toContain(word);
+    }
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).cancelledReason,
+    ).toBe('cancelled_by_customer');
+  });
+});
+
 /* ─── Access, tracking ──────────────────────────────────────────────────── */
 
 describe('access token and tracking', () => {
@@ -748,6 +843,51 @@ describe('unpaid online order expiry', () => {
   });
 });
 
+describe('expiry sweep (the safety net when a delayed job is lost)', () => {
+  it('expires overdue unpaid orders whose job never ran; paid and cancelled orders untouched', async () => {
+    // Job workers are off in this suite (JOBS_ENABLED=false): no delayed job ever runs.
+    const { b, phone } = await customer();
+    const v = await variant(20);
+    const online = () =>
+      place(b, orderBody(phone, [{ variantId: v.id, quantity: 1 }], { paymentMethod: 'bkash' }));
+    const overdue = created(await online().expect(201)).order;
+    const paid = created(await online().expect(201)).order;
+    await prisma.order.update({ where: { id: paid.id }, data: { paymentStatus: 'paid' } });
+    const cancelled = created(await online().expect(201)).order;
+    await b.post(`/me/orders/${cancelled.orderNumber}/cancel`).expect(200);
+    const before = await prisma.order.findUniqueOrThrow({
+      where: { id: cancelled.id },
+      include: { statusEvents: true },
+    });
+    expect(await stockOf(v.id)).toBe(18);
+
+    nowMs = START + 40 * 60_000;
+    await app.get(OrderExpiryService).sweep();
+    const rows = await prisma.order.findMany({
+      where: { id: { in: [overdue.id, paid.id, cancelled.id] } },
+      include: { statusEvents: true },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    expect(byId.get(overdue.id)).toMatchObject({
+      status: 'cancelled',
+      paymentStatus: 'failed',
+      cancelledReason: 'payment_expired',
+    });
+    expect(byId.get(paid.id)).toMatchObject({ status: 'pending', paymentStatus: 'paid' });
+    expect(byId.get(paid.id)!.statusEvents).toHaveLength(1);
+    const after = byId.get(cancelled.id)!;
+    expect(after).toMatchObject({
+      status: 'cancelled',
+      cancelledReason: 'cancelled_by_customer',
+      updatedAt: before.updatedAt,
+    });
+    expect(after.statusEvents).toHaveLength(before.statusEvents.length);
+    // overdue + cancelled returned (1 each); paid still holds its unit.
+    expect(await stockOf(v.id)).toBe(19);
+    expect(await prisma.inventoryMovement.count({ where: { orderId: paid.id } })).toBe(1);
+  });
+});
+
 /* ─── Concurrency ───────────────────────────────────────────────────────── */
 
 describe('concurrency', () => {
@@ -761,7 +901,9 @@ describe('concurrency', () => {
     );
     expect(tally(responses)).toEqual({ '201': 1, '409 CART_CHANGED': 9 });
     expect(await stockOf(v.id)).toBe(0);
-    expect(await prisma.inventoryMovement.count({ where: { variantId: v.id } })).toBe(1);
+    expect(
+      await prisma.inventoryMovement.count({ where: { variantId: v.id, orderId: { not: null } } }),
+    ).toBe(1);
     const product = await prisma.product.findUniqueOrThrow({ where: { id: v.productId } });
     expect(product.inStock).toBe(
       (await prisma.productVariant.count({
@@ -908,6 +1050,190 @@ describe('concurrency', () => {
       b,
       orderBody(newPhone(), [{ variantId: small.id, quantity: 3 }], { paymentMethod: 'card' }),
     ).expect(201);
+  });
+
+  it('one phone verification token, 10 parallel COD orders (different keys) → exactly 1 order', async () => {
+    const b = await browser(app);
+    const phone = newPhone();
+    const v = await variant(100);
+    const token = await checkoutToken(b, phone);
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        place(
+          b,
+          orderBody(phone, [{ variantId: v.id, quantity: 1 }], { phoneVerificationToken: token }),
+        ),
+      ),
+    );
+    const counts = tally(responses);
+    expect(counts['201']).toBe(1);
+    expect(
+      Object.keys(counts).every((k) =>
+        ['201', '409 IDEMPOTENCY_IN_PROGRESS', '403 PHONE_NOT_VERIFIED'].includes(k),
+      ),
+    ).toBe(true);
+    expect(await prisma.order.count({ where: { phone } })).toBe(1);
+    expect(await stockOf(v.id)).toBe(99);
+    report('one OTP token ×10', counts);
+  });
+
+  it('cancel ×5 in parallel → one release: stock and coupon used_count back exactly once', async () => {
+    const { b, phone } = await customer();
+    const v = await variant(30);
+    const qty = Math.ceil(100_000 / v.price);
+    const coupon = await prisma.coupon.findUniqueOrThrow({ where: { code: 'FLAT100' } });
+    const { order } = created(
+      await place(
+        b,
+        orderBody(phone, [{ variantId: v.id, quantity: qty }], { couponCode: 'FLAT100' }),
+      ).expect(201),
+    );
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => b.post(`/me/orders/${order.orderNumber}/cancel`)),
+    );
+    const counts: Record<string, number> = {};
+    for (const r of responses) {
+      const k = r.status === 200 ? '200' : `${r.status} ${errorCode(r)}`;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    expect(counts).toEqual({ '200': 1, '409 ORDER_NOT_CANCELLABLE': 4 });
+    expect(await stockOf(v.id)).toBe(30);
+    expect((await prisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } })).usedCount).toBe(
+      coupon.usedCount,
+    );
+    expect(await prisma.inventoryMovement.count({ where: { orderId: order.id } })).toBe(2);
+    report('cancel ×5', counts);
+  });
+
+  it('cancel and expire in parallel on one overdue order (10 rounds) → released exactly once', async () => {
+    const expiry = app.get(OrderExpiryService);
+    const coupon = await prisma.coupon.findUniqueOrThrow({ where: { code: 'FLAT100' } });
+    const outcomes: string[] = [];
+    // Expire starts 0–40 ms after the HTTP cancels, so either side wins in some rounds.
+    const expireAfter = (ms: number, id: string) =>
+      new Promise((resolve) => setTimeout(resolve, ms)).then(() => expiry.expire(id));
+    for (let round = 0; round < 10; round++) {
+      nowMs = START;
+      const { b, phone } = await customer();
+      const v = await variant(30);
+      const qty = Math.ceil(100_000 / v.price);
+      const usedBefore = (await prisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } }))
+        .usedCount;
+      const { order } = created(
+        await place(
+          b,
+          orderBody(phone, [{ variantId: v.id, quantity: qty }], {
+            paymentMethod: 'card',
+            couponCode: 'FLAT100',
+          }),
+        ).expect(201),
+      );
+      nowMs = START + 31 * 60_000;
+      const [c1, e1, c2, e2] = await Promise.all([
+        b.post(`/me/orders/${order.orderNumber}/cancel`),
+        expireAfter(round * 4, order.id),
+        b.post(`/me/orders/${order.orderNumber}/cancel`),
+        expireAfter(round * 4, order.id),
+      ]);
+      const cancels = [c1, c2].filter((r) => r.status === 200).length;
+      const expires = [e1, e2].filter(Boolean).length;
+      expect([c1, c2].every((r) => r.status === 200 || r.status === 409)).toBe(true);
+      expect(cancels + expires).toBe(1);
+      outcomes.push(cancels ? 'cancel won' : 'expire won');
+      expect(await stockOf(v.id)).toBe(30);
+      expect((await prisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } })).usedCount).toBe(
+        usedBefore,
+      );
+      expect(await prisma.inventoryMovement.count({ where: { orderId: order.id } })).toBe(2);
+    }
+    report('cancel vs expire ×10 rounds', outcomes);
+  });
+
+  it('orders [A,B] and [B,A] in parallel: no deadlock or 500, stock exact', async () => {
+    const { b, phone } = await customer();
+    const a = await variant(5);
+    const c = await variant(5);
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        place(
+          b,
+          orderBody(
+            phone,
+            i % 2
+              ? [
+                  { variantId: a.id, quantity: 1 },
+                  { variantId: c.id, quantity: 1 },
+                ]
+              : [
+                  { variantId: c.id, quantity: 1 },
+                  { variantId: a.id, quantity: 1 },
+                ],
+          ),
+        ),
+      ),
+    );
+    const counts = tally(responses);
+    expect(counts).toEqual({ '201': 5, '409 CART_CHANGED': 15 });
+    expect(await stockOf(a.id)).toBe(0);
+    expect(await stockOf(c.id)).toBe(0);
+    // Plenty of stock: all 20 succeed, both variants −20.
+    const d = await variant(100);
+    const e = await variant(100);
+    const many = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        place(
+          b,
+          orderBody(
+            phone,
+            i % 2
+              ? [
+                  { variantId: d.id, quantity: 1 },
+                  { variantId: e.id, quantity: 1 },
+                ]
+              : [
+                  { variantId: e.id, quantity: 1 },
+                  { variantId: d.id, quantity: 1 },
+                ],
+          ),
+        ),
+      ),
+    );
+    expect(tally(many)).toEqual({ '201': 20 });
+    expect(await stockOf(d.id)).toBe(80);
+    expect(await stockOf(e.id)).toBe(80);
+    report('[A,B]/[B,A] ×20, stock 5', counts);
+  });
+
+  it('idempotency claim older than 60 s is taken over: one order; the stale claim is fenced off', async () => {
+    const { b, phone, userId } = await customer();
+    const v = await variant(10);
+    const key = randomUUID();
+    const body = orderBody(phone, [{ variantId: v.id, quantity: 1 }]);
+    const { captchaToken: _c, ...fingerprintBody } = createOrderSchema.parse(body);
+    const idempotency = app.get(IdempotencyService);
+    // A request that claimed the key and then died (never completed or released).
+    const stale = await idempotency.claim(
+      `orders:u:${userId}`,
+      key,
+      fingerprintOf(fingerprintBody),
+      () => Promise.resolve(null),
+    );
+    expect(stale.kind).toBe('new');
+    const inProgress = await place(b, body, key).expect(409);
+    expect(errorCode(inProgress)).toBe('IDEMPOTENCY_IN_PROGRESS');
+    nowMs = START + (IDEMPOTENCY_LOCK_SECONDS + 1) * 1000;
+    const taken = created(await place(b, body, key).expect(201));
+    const replay = created(await place(b, body, key).expect(201));
+    expect(replay.order.id).toBe(taken.order.id);
+    // The stale request can neither release the key nor complete it with another order.
+    if (stale.kind !== 'new') throw new Error('unreachable');
+    await idempotency.release(stale);
+    await expect(
+      prisma.$transaction((tx) => idempotency.complete(tx, stale, taken.order.id)),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_IN_PROGRESS' });
+    const row = await prisma.idempotencyKey.findFirstOrThrow({ where: { key } });
+    expect(row).toMatchObject({ status: 'completed', orderId: taken.order.id });
+    expect(await prisma.order.count({ where: { items: { some: { variantId: v.id } } } })).toBe(1);
   });
 
   it('ledger invariant: every variant’s order movements equal its live ordered quantity', async () => {

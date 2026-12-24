@@ -3,9 +3,9 @@ import { Writable } from 'node:stream';
 import pino from 'pino';
 import { describe, expect, it } from 'vitest';
 
-import { REDACT_PATHS } from './redact.js';
+import { HTTP_SERIALIZERS, REDACT_PATHS } from './redact.js';
 
-function capture() {
+function capture(options: pino.LoggerOptions = {}) {
   const lines: string[] = [];
   const stream = new Writable({
     write(chunk: Buffer, _encoding, done) {
@@ -13,7 +13,10 @@ function capture() {
       done();
     },
   });
-  const logger = pino({ redact: { paths: REDACT_PATHS, censor: '[redacted]' } }, stream);
+  const logger = pino(
+    { redact: { paths: REDACT_PATHS, censor: '[redacted]' }, ...options },
+    stream,
+  );
   return { logger, output: () => lines.join('') };
 }
 
@@ -50,5 +53,63 @@ describe('log redaction', () => {
     expect(output()).not.toContain('01712345678');
     expect(output()).not.toContain('a@b.test');
     expect(output()).toContain('kept');
+  });
+
+  it('redacts order secrets: access token, phone verification token, Idempotency-Key', () => {
+    const { logger, output } = capture();
+    logger.warn({
+      idempotencyKey: 'S3cr3t-idem-1',
+      accessToken: 'S3cr3t-access-1',
+      body: { phoneVerificationToken: 'S3cr3t-pv-1', captchaToken: 'S3cr3t-cap-1' },
+      result: { order: { accessToken: 'S3cr3t-access-2' } },
+      claim: { claimId: 'S3cr3t-claim-1', token: 'S3cr3t-pv-2' },
+      orderNumber: 'PS-KEPT',
+    });
+    const text = output();
+    for (const secret of [
+      'S3cr3t-idem-1',
+      'S3cr3t-access-1',
+      'S3cr3t-access-2',
+      'S3cr3t-pv-1',
+      'S3cr3t-pv-2',
+      'S3cr3t-cap-1',
+      'S3cr3t-claim-1',
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+    expect(text).toContain('PS-KEPT');
+  });
+
+  it('HTTP request lines carry no headers or body (Idempotency-Key, tokens)', () => {
+    const { logger, output } = capture({ serializers: HTTP_SERIALIZERS });
+    logger.info({
+      req: {
+        id: 'req-1',
+        method: 'POST',
+        url: '/api/v1/orders',
+        headers: { 'idempotency-key': 'S3cr3t-idem-2', 'x-csrf-token': 'S3cr3t-csrf-2' },
+        body: { accessToken: 'S3cr3t-access-3', phoneVerificationToken: 'S3cr3t-pv-3' },
+      },
+      res: { statusCode: 201, headers: { 'set-cookie': 'ps_session=S3cr3t-cookie' } },
+    });
+    const text = output();
+    for (const secret of [
+      'S3cr3t-idem-2',
+      'S3cr3t-csrf-2',
+      'S3cr3t-access-3',
+      'S3cr3t-pv-3',
+      'S3cr3t-cookie',
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+    expect(text).toContain('/api/v1/orders');
+    expect(text).toContain('201');
+  });
+
+  it('redacts the Idempotency-Key header even where headers do get logged', () => {
+    const { logger, output } = capture(); // no serializers: the redact paths alone must hide it
+    logger.info({ req: { headers: { 'idempotency-key': 'S3cr3t-idem-3', accept: 'json' } } });
+    expect(output()).not.toContain('S3cr3t-idem-3');
+    expect(output()).toContain('[redacted]');
   });
 });

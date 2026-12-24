@@ -63,6 +63,35 @@ return {0, r[1], attempts}
 
 const otpKey = (purpose: OtpPurpose, phone: string) => `otp:${purpose}:${phone}`;
 const verificationKey = (token: string) => `otp:pv:${sha256Hex(token)}`;
+const verificationClaimKey = (token: string) => `otp:pv-claim:${sha256Hex(token)}`;
+
+/**
+ * How long an order may hold a claimed verification token before a crashed request's claim
+ * lapses (longer than captcha + pricing + the order transaction's 10 s wait + 20 s timeout).
+ */
+export const VERIFICATION_CLAIM_SECONDS = 90;
+
+/** A verification token claimed by one request (see claimVerification). */
+export interface VerificationClaim {
+  token: string;
+  claimId: string;
+}
+
+// KEYS: verification, claim. ARGV: expected value, claim id, ttl.
+// 1 = claimed, 0 = no such verification for this phone/purpose, -1 = claimed by another request.
+const CLAIM_SCRIPT = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'EX', tonumber(ARGV[3])) then return 1 end
+return -1`;
+// KEYS: claim. ARGV: claim id. Deletes the claim only if it is still ours.
+const RELEASE_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`;
+// KEYS: verification, claim. ARGV: claim id. The token is gone; our claim with it.
+const CONSUME_SCRIPT = `
+redis.call('DEL', KEYS[1])
+if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
+return 1`;
 const dailyKey = (date: string) => `otp:sms-daily:${date}`;
 
 const fail = (status: number, code: string, message: string, details?: Record<string, unknown>) =>
@@ -244,6 +273,62 @@ export class OtpService {
   async assertVerified(token: string, purpose: OtpPurpose, phone: string): Promise<void> {
     const value = await this.guarded(() => this.redis.get(verificationKey(token)));
     if (value !== `${purpose}:${phone}`) throw phoneNotVerified();
+  }
+
+  /**
+   * Claims a verification token for ONE in-flight request (atomic check + SET NX): a second
+   * request with the same token is refused until the first releases it (failed) or uses it up
+   * (committed). A crashed request's claim lapses after VERIFICATION_CLAIM_SECONDS.
+   */
+  async claimVerification(
+    token: string,
+    purpose: OtpPurpose,
+    phone: string,
+  ): Promise<VerificationClaim> {
+    if (!token) throw phoneNotVerified();
+    const claimId = randomToken();
+    const outcome = await this.guarded(
+      () =>
+        this.redis.eval(
+          CLAIM_SCRIPT,
+          2,
+          verificationKey(token),
+          verificationClaimKey(token),
+          `${purpose}:${phone}`,
+          claimId,
+          String(VERIFICATION_CLAIM_SECONDS),
+        ) as Promise<number>,
+    );
+    if (outcome === -1) {
+      throw fail(
+        409,
+        ErrorCode.IDEMPOTENCY_IN_PROGRESS,
+        'Your order is already being placed. Please wait a moment.',
+        { retryAfterSeconds: 2 },
+      );
+    }
+    if (outcome !== 1) throw phoneNotVerified();
+    return { token, claimId };
+  }
+
+  /** The request failed: the token may be used again (only our own claim is removed). */
+  async releaseVerification({ token, claimId }: VerificationClaim): Promise<void> {
+    await this.guarded(() =>
+      this.redis.eval(RELEASE_SCRIPT, 1, verificationClaimKey(token), claimId),
+    );
+  }
+
+  /** The order committed: the token is used up. */
+  async consumeVerification({ token, claimId }: VerificationClaim): Promise<void> {
+    await this.guarded(() =>
+      this.redis.eval(
+        CONSUME_SCRIPT,
+        2,
+        verificationKey(token),
+        verificationClaimKey(token),
+        claimId,
+      ),
+    );
   }
 
   /** Uses up a verification token (single use, atomic). Throws unless it proves phone+purpose. */

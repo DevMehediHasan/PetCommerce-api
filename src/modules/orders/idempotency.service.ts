@@ -26,7 +26,16 @@ export function canonicalJson(value: unknown): string {
 
 export const fingerprintOf = (body: unknown) => sha256Hex(canonicalJson(body));
 
-export type Claim<T> = { kind: 'new'; id: string } | { kind: 'replayed'; result: T };
+/**
+ * A claim of a key. `lockedUntil` is the fencing value: a takeover writes a new one, so a slow
+ * request whose claim was taken over can neither complete nor release the key any more.
+ */
+export interface IdempotencyClaim {
+  id: string;
+  lockedUntil: Date;
+}
+
+export type Claim<T> = ({ kind: 'new' } & IdempotencyClaim) | { kind: 'replayed'; result: T };
 
 interface KeyRow {
   id: string;
@@ -70,7 +79,7 @@ export class IdempotencyService {
         VALUES (${scope}, ${key}, ${fingerprint}, 'in_progress', ${lockedUntil}, ${now}, ${expiresAt})
         ON CONFLICT (scope, key) DO NOTHING
         RETURNING id`;
-      if (inserted[0]) return { kind: 'new', id: inserted[0].id };
+      if (inserted[0]) return { kind: 'new', id: inserted[0].id, lockedUntil };
 
       const outcome = await this.prisma.$transaction(async (tx): Promise<Claim<T> | 'retry'> => {
         const [row] = await tx.$queryRaw<KeyRow[]>`
@@ -82,7 +91,7 @@ export class IdempotencyService {
             UPDATE idempotency_keys SET fingerprint = ${fingerprint}, status = 'in_progress',
               order_id = NULL, locked_until = ${lockedUntil}, expires_at = ${expiresAt}
             WHERE id = ${row.id}::uuid`;
-          return { kind: 'new', id: row.id };
+          return { kind: 'new', id: row.id, lockedUntil };
         };
         if (row.expires_at < now) return restart();
         if (row.fingerprint !== fingerprint) {
@@ -117,11 +126,16 @@ export class IdempotencyService {
   }
 
   /** In the order transaction: the key now points at the order. */
-  async complete(tx: Prisma.TransactionClient, id: string, orderId: string): Promise<void> {
+  async complete(
+    tx: Prisma.TransactionClient,
+    claim: IdempotencyClaim,
+    orderId: string,
+  ): Promise<void> {
     const updated = await tx.$executeRaw`
       UPDATE idempotency_keys SET status = 'completed', order_id = ${orderId}::uuid,
         locked_until = NULL
-      WHERE id = ${id}::uuid AND status = 'in_progress'`;
+      WHERE id = ${claim.id}::uuid AND status = 'in_progress'
+        AND locked_until = ${claim.lockedUntil}`;
     // Our claim was taken over (we were slower than the lock): roll the order back.
     if (updated !== 1) {
       throw new AppException(
@@ -134,9 +148,12 @@ export class IdempotencyService {
   }
 
   /** The request failed before an order existed: the same key may be used again. */
-  async release(id: string): Promise<void> {
+  async release(claim: IdempotencyClaim): Promise<void> {
+    // Only our own claim: after a takeover the row belongs to the newer request.
     await this.prisma.$executeRaw`
-      DELETE FROM idempotency_keys WHERE id = ${id}::uuid AND status = 'in_progress'`;
+      DELETE FROM idempotency_keys
+      WHERE id = ${claim.id}::uuid AND status = 'in_progress'
+        AND locked_until = ${claim.lockedUntil}`;
   }
 
   /** Sweep: forget keys past their 24 h lifetime. */

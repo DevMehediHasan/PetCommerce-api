@@ -5,7 +5,7 @@ import { LoggerModule as PinoLoggerModule } from 'nestjs-pino';
 
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
-import { REDACT_PATHS } from './redact.js';
+import { HTTP_SERIALIZERS, REDACT_PATHS } from './redact.js';
 
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 
@@ -26,14 +26,7 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
             res.setHeader('X-Request-Id', id);
             return id;
           },
-          serializers: {
-            req: (req: { id: string; method: string; url: string }) => ({
-              id: req.id,
-              method: req.method,
-              url: req.url,
-            }),
-            res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
-          },
+          serializers: HTTP_SERIALIZERS,
           customLogLevel: (_req, res, error) =>
             error || res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
           // Health checks (served outside /api/v1) poll every few seconds: not worth a log line.
