@@ -5,6 +5,7 @@ import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { InjectEnv } from '../../core/config/config.module.js';
 import type { Env } from '../../core/config/env.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
+import type { Prisma } from '../../generated/prisma/client.js';
 import { JobHeartbeat } from '../../core/queue/job-heartbeat.js';
 import { QueueService } from '../../core/queue/queue.service.js';
 import { type Clock, InjectClock } from '../../core/time/clock.js';
@@ -26,9 +27,13 @@ export const REVALIDATION_RULES = {
   /** Rows claimed per round, rounds per run. */
   claimLimit: 200,
   maxRounds: 10,
-  /** Retry delay: 5 s, 10 s, 20 s … capped at 10 min; never given up on (frontend down). */
+  /**
+   * Retry delay: 5 s, 10 s, 20 s … capped at 5 min; there is NO attempt limit (a frontend down
+   * for hours loses nothing). Any successful POST pulls every waiting retry forward (the
+   * frontend is back), so they go out in the same run instead of after their backoff.
+   */
   backoffBaseMs: 5_000,
-  backoffMaxMs: 10 * 60_000,
+  backoffMaxMs: 5 * 60_000,
 } as const;
 
 export type PostResult = { ok: true } | { ok: false; retry: boolean; error: string };
@@ -55,7 +60,8 @@ interface ClaimedRow {
  *   revalidation is idempotent).
  * - Success: the claimed rows are deleted (only while the lease is still ours). A row written
  *   during the POST is not among them and goes out with the next run.
- * - 5xx, 408, 429, timeout, network error: retried with backoff, forever.
+ * - 5xx, 408, 429, timeout, network error: retried with backoff, forever (no attempt cap); a
+ *   later successful POST makes them due at once.
  * - Any other 4xx (400 bad body, 401 wrong secret, 404 secret not configured): a configuration
  *   error, logged as an error, rows marked dead (kept for inspection, shown by /health/ready).
  *
@@ -146,6 +152,7 @@ export class RevalidationService implements OnModuleInit {
       }
       result.sent += await this.complete(ids, token);
       await this.heartbeat.record(REVALIDATION_SUCCESS, this.clock.now());
+      await this.retryNow();
     }
     await this.heartbeat.record(REVALIDATION_SWEEP_JOB, this.clock.now());
     return result;
@@ -167,6 +174,70 @@ export class RevalidationService implements OnModuleInit {
       SET claim_token = ${token}::uuid, claimed_until = ${until}
       FROM due WHERE o.id = due.id
       RETURNING o.id, o.tags`;
+  }
+
+  /** The frontend answered 2xx: rows waiting for a retry are due now (picked up next round). */
+  private async retryNow(): Promise<void> {
+    const now = this.clock.now();
+    await this.prisma.$executeRaw`
+      UPDATE revalidation_outbox SET next_attempt_at = ${now}
+      WHERE dead_at IS NULL AND attempts > 0 AND next_attempt_at > ${now}
+        AND (claimed_until IS NULL OR claimed_until <= ${now})`;
+  }
+
+  /**
+   * Dead rows (the frontend refused: wrong secret/URL) become pending again — call after the
+   * configuration is fixed. Returns how many.
+   */
+  async requeueDead(db: Prisma.TransactionClient | PrismaService = this.prisma): Promise<number> {
+    return db.$executeRaw`
+      UPDATE revalidation_outbox
+      SET dead_at = NULL, attempts = 0, next_attempt_at = ${this.clock.now()},
+          claim_token = NULL, claimed_until = NULL, last_error = NULL
+      WHERE dead_at IS NOT NULL`;
+  }
+
+  /** GET /admin/revalidate: queue state and the latest failures. */
+  async status() {
+    const [counts] = await this.prisma.$queryRaw<
+      Array<{ pending: number; retrying: number; dead: number; oldest: Date | null }>
+    >`
+      SELECT count(*) FILTER (WHERE dead_at IS NULL)::int AS pending,
+             count(*) FILTER (WHERE dead_at IS NULL AND attempts > 0)::int AS retrying,
+             count(*) FILTER (WHERE dead_at IS NOT NULL)::int AS dead,
+             min(created_at) FILTER (WHERE dead_at IS NULL) AS oldest
+      FROM revalidation_outbox`;
+    const failing = await this.prisma.revalidationOutbox.findMany({
+      where: { attempts: { gt: 0 } },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+      select: {
+        id: true,
+        attempts: true,
+        lastError: true,
+        deadAt: true,
+        createdAt: true,
+        tags: true,
+      },
+    });
+    const noRuns: Record<string, string> = {};
+    const lastRuns = await this.heartbeat.lastRuns().catch(() => noRuns);
+    return {
+      enabled: this.enabled,
+      pending: counts!.pending,
+      retrying: counts!.retrying,
+      dead: counts!.dead,
+      oldestPendingAt: counts!.oldest?.toISOString() ?? null,
+      lastSuccessAt: lastRuns[REVALIDATION_SUCCESS] ?? null,
+      failing: failing.map((row) => ({
+        id: row.id,
+        attempts: row.attempts,
+        lastError: row.lastError,
+        dead: row.deadAt !== null,
+        tagCount: row.tags.length,
+        createdAt: row.createdAt.toISOString(),
+      })),
+    };
   }
 
   /** Deletes the rows only while our lease holds (a re-claimed row is someone else's now). */

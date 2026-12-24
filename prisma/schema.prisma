@@ -110,6 +110,11 @@ enum InventoryReason {
   payment_revived
   return_restock
   admin_adjust
+  /// Admin stock adjustments (B5a-3): goods received / damaged / lost / count correction.
+  restock
+  damaged
+  lost
+  correction
 
   @@map("inventory_reason")
 }

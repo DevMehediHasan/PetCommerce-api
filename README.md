@@ -145,7 +145,12 @@ transaction; a BullMQ job (and a sweep every 10 s) POSTs them to `REVALIDATE_URL
 backoff (forever); 400/401/404 mean a configuration error: the rows are kept as dead and
 `/health/ready` shows them (`revalidation.dead`). Without `REVALIDATE_URL` (development)
 revalidation is off: a startup warning, saves still succeed. Manual refresh:
-`POST /api/v1/admin/revalidate` (`cache.revalidate`).
+`POST /api/v1/admin/revalidate` (`cache.revalidate`). Queue state and the latest failures:
+`GET /api/v1/admin/revalidate`. After fixing the URL/secret, send the dead rows again:
+`POST /api/v1/admin/revalidate/dead/requeue`. While the frontend is down, rows wait (backoff up
+to 5 min, no attempt limit); the first successful POST pulls the waiting rows forward.
+Stock-driven changes (a product goes in or out of stock through an order, cancel, expiry,
+revive or stock adjustment) write a row in that transaction; the 10 s sweep sends it.
 
 ## Security baseline
 

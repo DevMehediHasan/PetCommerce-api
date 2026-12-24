@@ -240,6 +240,86 @@ describe('revalidation outbox', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('frontend down for hours: rows are never dropped (no attempt limit, backoff capped at 5 min); the first success pulls the rest forward', async () => {
+    respond = () => Promise.resolve(503);
+    await prisma.$transaction((tx) => enqueueRevalidation(tx, ['product:down-1']));
+    await prisma.$transaction((tx) => enqueueRevalidation(tx, ['product:down-2']));
+    // Two hours of failures, a dispatch whenever something is due.
+    const end = nowMs + 2 * HOUR;
+    let rounds = 0;
+    while (nowMs < end) {
+      await revalidation.dispatch();
+      rounds++;
+      nowMs += 60_000;
+    }
+    const rows = await outbox();
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.deadAt === null && r.attempts > 8)).toBe(true);
+    // Backoff never beyond 5 minutes.
+    expect(Math.max(...rows.map((r) => r.nextAttemptAt.getTime() - nowMs))).toBeLessThanOrEqual(
+      5 * 60_000,
+    );
+    expect(rounds).toBe(120);
+    const ready = await request(app.getHttpServer()).get('/health/ready').expect(200);
+    expect(ready.body.revalidation).toEqual({ pending: 2, retrying: 2, dead: 0 });
+
+    // The frontend is back: a new change goes out at once and the waiting rows follow in the
+    // same dispatch (not after their backoff).
+    respond = () => Promise.resolve(200);
+    await prisma.$transaction((tx) => enqueueRevalidation(tx, ['product:back']));
+    await prisma.revalidationOutbox.updateMany({
+      where: { tags: { has: 'product:back' } },
+      data: { nextAttemptAt: new Date(nowMs) },
+    });
+    await revalidation.dispatch();
+    expect(await outbox()).toEqual([]);
+    expect(new Set(calls.slice(-3).flatMap((c) => c.tags))).toEqual(
+      new Set(['product:back', 'product:down-1', 'product:down-2']),
+    );
+  });
+
+  it('dead rows (bad config): GET /admin/revalidate shows them; POST /admin/revalidate/dead/requeue sends them again', async () => {
+    respond = () => Promise.resolve(401);
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await prisma.$transaction((tx) => enqueueRevalidation(tx, ['product:dead']));
+    await revalidation.dispatch();
+    expect((await outbox())[0]!.deadAt).not.toBeNull();
+
+    const handler = await admin('order_handler');
+    expect(errorOf(await handler.b.get('/admin/revalidate'))).toEqual({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    expect(errorOf(await handler.b.post('/admin/revalidate/dead/requeue'))).toEqual({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+
+    const { b, id } = await admin('manager');
+    const status = (await b.get('/admin/revalidate').expect(200)).body as {
+      enabled: boolean;
+      dead: number;
+      failing: Array<{ lastError: string | null; dead: boolean; tagCount: number }>;
+    };
+    expect(status).toMatchObject({ enabled: true, pending: 0, retrying: 0, dead: 1 });
+    expect(status.failing[0]).toMatchObject({ lastError: 'HTTP 401', dead: true, tagCount: 1 });
+
+    // The secret is fixed; the admin requeues.
+    respond = () => Promise.resolve(200);
+    const res = await b.post('/admin/revalidate/dead/requeue').expect(200);
+    expect(res.body).toEqual({ requeued: 1 });
+    expect((await outbox())[0]).toMatchObject({ deadAt: null, attempts: 0, lastError: null });
+    expect(
+      await prisma.auditLog.count({ where: { adminUserId: id, action: 'cache.dead_requeued' } }),
+    ).toBe(1);
+    await revalidation.dispatch();
+    expect(await outbox()).toEqual([]);
+    expect(calls.at(-1)!.tags).toEqual(['product:dead']);
+    expect((await b.post('/admin/revalidate/dead/requeue').expect(200)).body).toEqual({
+      requeued: 0,
+    });
+  });
+
   it('401 / 404 (wrong or missing secret): not retried, kept as dead, logged without the secret', async () => {
     const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     for (const status of [401, 404]) {
@@ -734,39 +814,64 @@ describe('tags', () => {
     });
   });
 
-  it('rename/merge in parallel with product edits: no tag is lost', async () => {
+  it('rename/merge in parallel with product edits (PATCH /admin/products): no tag is lost', async () => {
     const { b } = await admin('editor');
     const { id: categoryId } = await category('dog/dog-toys');
     const product = await makeProduct({ categoryId, tags: ['zz-p', 'zz-q'] });
+    const tagsOf = async () =>
+      [...(await prisma.product.findUniqueOrThrow({ where: { id: product.id } })).tags].sort();
 
-    // A product edit that adds a tag (reads the row's current array) racing a rename.
-    await Promise.all([
-      b.post('/admin/tags/rename', { from: 'zz-p', to: 'zz-r' }).expect(200),
-      prisma.$executeRaw`
-        UPDATE products SET tags = array_append(tags, 'zz-s'), version = version + 1
-        WHERE id = ${product.id}::uuid`,
-    ]);
-    let row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
-    expect([...row.tags].sort()).toEqual(['zz-q', 'zz-r', 'zz-s']);
+    // A product edit that adds a tag, made from the form as loaded, racing a rename.
+    for (let round = 0; round < 5; round++) {
+      const loaded = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+      const from = loaded.tags.find((t) => t !== 'zz-q')!;
+      const to = `zz-r${round}`;
+      const added = `zz-s${round}`;
+      const [rename, edit] = await Promise.all([
+        b.post('/admin/tags/rename', { from, to }),
+        b.patch(`/admin/products/${product.id}`, {
+          version: loaded.version,
+          tags: [...loaded.tags, added],
+        }),
+      ]);
+      expect(rename.status).toBe(200);
+      const tags = await tagsOf();
+      if (edit.status === 200) {
+        // The edit committed first; the rename then changed its result.
+        expect(tags).toContain(added);
+      } else {
+        // The rename committed first: the stale form is refused, it cannot write `from` back.
+        expect(errorOf(edit)).toEqual({ status: 409, code: 'VERSION_CONFLICT' });
+        expect(tags).not.toContain(added);
+      }
+      expect(tags).toContain(to);
+      expect(tags).not.toContain(from);
+      expect(tags).toContain('zz-q');
+    }
 
     // Two renames of different tags of the same product at once.
+    const before = await tagsOf();
+    const other = before.find((t) => t !== 'zz-q')!;
     await Promise.all([
       b.post('/admin/tags/rename', { from: 'zz-q', to: 'zz-t' }).expect(200),
-      b.post('/admin/tags/rename', { from: 'zz-r', to: 'zz-u' }).expect(200),
+      b.post('/admin/tags/rename', { from: other, to: 'zz-u' }).expect(200),
     ]);
-    row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
-    expect([...row.tags].sort()).toEqual(['zz-s', 'zz-t', 'zz-u']);
+    const after = await tagsOf();
+    expect(after).toContain('zz-t');
+    expect(after).toContain('zz-u');
+    expect(after).not.toContain('zz-q');
+    expect(after).not.toContain(other);
 
-    // A product form loaded BEFORE a merge cannot write the old tags back (B5a-3 PATCH uses
-    // this conditional update): the merge bumped the version.
-    const loaded = row;
+    // A form loaded BEFORE a merge cannot write the old tags back: the merge bumped the version.
+    const loaded = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     await b.post('/admin/tags/rename', { from: 'zz-t', to: 'zz-u' }).expect(200);
-    const stale = await prisma.$executeRaw`
-      UPDATE products SET tags = ${loaded.tags}::text[], version = version + 1
-      WHERE id = ${product.id}::uuid AND version = ${loaded.version}`;
-    expect(stale).toBe(0);
-    row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
-    expect([...row.tags].sort()).toEqual(['zz-s', 'zz-u']);
+    const stale = await b.patch(`/admin/products/${product.id}`, {
+      version: loaded.version,
+      tags: loaded.tags,
+    });
+    expect(errorOf(stale)).toEqual({ status: 409, code: 'VERSION_CONFLICT' });
+    expect(stale.body.details).toEqual({ currentVersion: loaded.version + 1 });
+    expect(await tagsOf()).not.toContain('zz-t');
   });
 });
 

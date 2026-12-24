@@ -1,4 +1,5 @@
 import type { PrismaClient } from '../../generated/prisma/client.js';
+import { cacheTags, isValidCacheTag } from '../revalidation/cache-tags.js';
 
 /** A Prisma client or interactive-transaction client (raw SQL is all this needs). */
 export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
@@ -87,7 +88,7 @@ export async function recomputeProductAggregates(
 }
 
 async function recomputeStockColumns(db: RawSqlClient, ids: string[] | null): Promise<number> {
-  return db.$executeRaw`
+  const changed = await db.$queryRaw<Array<{ slug: string; flipped: boolean }>>`
     WITH v AS (
       SELECT p.id AS product_id,
         count(pv.id)::int AS variant_count,
@@ -116,7 +117,29 @@ async function recomputeStockColumns(db: RawSqlClient, ids: string[] | null): Pr
       AND (p.variant_count, p.in_stock, p.listing_price, p.listing_compare_at_price,
            p.default_variant_id)
         IS DISTINCT FROM (n.variant_count, n.in_stock, n.listing_price,
-           n.listing_compare_at_price, n.default_variant_id)`;
+           n.listing_compare_at_price, n.default_variant_id)
+    RETURNING new.slug AS slug,
+      (old.in_stock IS DISTINCT FROM new.in_stock AND new.status = 'active'
+       AND new.deleted_at IS NULL) AS flipped`;
+  await revalidateStockFlips(
+    db,
+    changed.filter((row) => row.flipped).map((row) => row.slug),
+  );
+  return changed.length;
+}
+
+/**
+ * Storefront revalidation for stock changes ONLY when a live product's in_stock flips (sold
+ * out / back in stock): one outbox row in the caller's transaction, nothing otherwise. Order
+ * paths do not kick the queue (no Redis call inside checkout); the 10 s sweep sends it.
+ */
+async function revalidateStockFlips(db: RawSqlClient, slugs: string[]): Promise<void> {
+  const tags = [
+    cacheTags.products,
+    ...slugs.map((slug) => cacheTags.product(slug)).filter((tag) => isValidCacheTag(tag)),
+  ].sort();
+  if (tags.length < 2) return;
+  await db.$executeRaw`INSERT INTO revalidation_outbox (tags) VALUES (${tags}::text[])`;
 }
 
 /** The search_vector expression (same text as the full recompute above). */

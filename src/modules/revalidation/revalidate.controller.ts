@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 
@@ -38,6 +38,37 @@ export class RevalidateController {
     private readonly sessions: AdminSessionService,
     private readonly audit: AuditService,
   ) {}
+
+  /** Queue state: pending / retrying / dead counts, last success, latest failing rows. */
+  @Get()
+  @RequirePermission('cache.revalidate')
+  status() {
+    return this.revalidation.status();
+  }
+
+  /**
+   * After fixing REVALIDATE_URL / REVALIDATE_SECRET: every dead row (refused by the frontend)
+   * becomes pending again and is sent by the next run.
+   */
+  @Post('dead/requeue')
+  @HttpCode(200)
+  @RequirePermission('cache.revalidate')
+  async requeueDead(
+    @CurrentAdmin() admin: AdminPrincipal,
+    @Req() request: Request,
+  ): Promise<{ requeued: number }> {
+    const requeued = await this.prisma.$transaction(async (tx) => {
+      const count = await this.revalidation.requeueDead(tx);
+      await this.audit.record(tx, this.sessions.actor(request, admin.adminId), {
+        action: 'cache.dead_requeued',
+        entityType: 'cache',
+        after: { requeued: count },
+      });
+      return count;
+    });
+    await this.revalidation.kick();
+    return { requeued };
+  }
 
   /** Queues a storefront refresh by hand (the normal path is automatic, after each change). */
   @Post()

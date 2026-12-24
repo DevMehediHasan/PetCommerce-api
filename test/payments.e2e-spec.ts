@@ -9,6 +9,7 @@ import { seedDemo } from '../prisma/seed/demo.js';
 import type { CreateOrderResponse, Order, PaymentSession } from '../src/contract/types/index.js';
 import { API_PREFIX, createApp } from '../src/bootstrap.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
+import { recomputeProductAggregates } from '../src/modules/catalog/product-aggregates.js';
 import { MockGateway } from '../src/modules/payments/gateway/mock.gateway.js';
 import { PaymentExpiryService } from '../src/modules/payments/payment-expiry.service.js';
 import { PaymentSettlementService } from '../src/modules/payments/payment-settlement.service.js';
@@ -564,6 +565,41 @@ describe('callbacks are only hints', () => {
       ['payment_expired', 1],
       ['payment_revived', -1],
     ]);
+  });
+
+  it('in_stock flips on the last unit: order, expiry and revive each write one revalidation row', async () => {
+    // A product whose only stock is one unit of one variant.
+    const v = await variant(1);
+    const { productId } = await prisma.productVariant.findUniqueOrThrow({ where: { id: v.id } });
+    const siblings = await prisma.productVariant.findMany({
+      where: { productId, id: { not: v.id } },
+      select: { id: true },
+    });
+    pool = pool.filter((p) => !siblings.some((s) => s.id === p.id));
+    await prisma.productVariant.updateMany({
+      where: { id: { in: siblings.map((s) => s.id) } },
+      data: { stock: 0 },
+    });
+    await recomputeProductAggregates(prisma, [productId]);
+    const { slug } = await prisma.product.findUniqueOrThrow({ where: { id: productId } });
+    await prisma.revalidationOutbox.deleteMany();
+    const rows = async () =>
+      (await prisma.revalidationOutbox.findMany()).filter((r) => r.tags.includes(`product:${slug}`))
+        .length;
+
+    const { order, payment } = await onlineOrder(await browser(app), newPhone(), {
+      variantId: v.id,
+    });
+    expect(await rows()).toBe(1);
+    nowMs = START + 33 * 60_000;
+    expect(await app.get(PaymentExpiryService).expire(order.id)).toBe('expired');
+    expect(await rows()).toBe(2);
+    await mock.complete(payment!.id, 'success');
+    await ipn(payment!.id);
+    expect((await orderRow(order.id)).status).toBe('confirmed');
+    expect(await stockOf(v.id)).toBe(0);
+    expect(await rows()).toBe(3);
+    expect(await prisma.revalidationOutbox.count()).toBe(3);
   });
 
   it('late payment more than 24 h after expiry: order stays cancelled, "paid", one refund', async () => {

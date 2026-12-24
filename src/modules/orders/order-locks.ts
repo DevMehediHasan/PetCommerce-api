@@ -20,7 +20,13 @@ import type { Prisma } from '../../generated/prisma/client.js';
  * marks its own idempotency row completed (fenced by its claim's locked_until). A replay or
  * takeover holds that row before reaching any of 1–6 and a takeover touches none of 4–6, so
  * this late update cannot close a cycle: one side simply waits for the other's commit.
- * Admin stock edits (B5a) must follow 4 → 6, and refund processing (B5b) 2 → 3, as well.
+ * Admin catalog writes (B5a-3) follow 4 → 6 as well: stock adjustments lock their variant row
+ * (the conditional UPDATE), then the product (stock columns); product status changes, variant
+ * create / edit / delete lock ALL the product's variants (id ASC, lockVariants) before the
+ * product row (version bump). Order create re-checks the product is live after its variant lock,
+ * so an archive / unpublish either commits first (→ CART_CHANGED) or waits for the order.
+ * Product edits that touch no variants lock only the product row (6). Refund processing (B5b)
+ * must follow 2 → 3.
  *
  * Rows 2–3 are locked FOR NO KEY UPDATE, never FOR UPDATE: inserts that reference them
  * (payment_events written outside these transactions, status events, movements) take FOR KEY

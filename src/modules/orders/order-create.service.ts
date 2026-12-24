@@ -382,6 +382,12 @@ export class OrderCreateService {
           RETURNING stock, price`;
         if (!row || row.price !== line.unitPrice)
           throw cartChanged({ variantIds: [line.variantId] });
+        // A NEW statement after the variant lock: sees an archive/unpublish/delete that
+        // committed while we waited (admin status changes lock the variants first).
+        const [live] = await tx.$queryRaw<Array<{ live: boolean }>>`
+          SELECT (p.status = 'active' AND p.deleted_at IS NULL) AS live
+          FROM products p WHERE p.id = ${line.productId}::uuid`;
+        if (!live?.live) throw cartChanged({ variantIds: [line.variantId] });
         if (online)
           await this.assertVariantReservation(tx, line.variantId, line.quantity, row.stock);
         movements.push({

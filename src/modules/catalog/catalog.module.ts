@@ -13,6 +13,12 @@ import {
   AdminTagsController,
 } from './admin/admin-catalog.controllers.js';
 import { AdminCategoriesService } from './admin/admin-categories.service.js';
+import {
+  AdminProductsController,
+  AdminVariantsController,
+} from './admin/admin-products.controller.js';
+import { AdminProductsService } from './admin/admin-products.service.js';
+import { AdminVariantsService } from './admin/admin-variants.service.js';
 import { AdminTagsService } from './admin/admin-tags.service.js';
 import { BrandsService } from './brands.service.js';
 import {
@@ -40,6 +46,8 @@ import { TaxonomyService } from './taxonomy.js';
     AdminBrandsController,
     AdminTagsController,
     AdminAttributesController,
+    AdminProductsController,
+    AdminVariantsController,
   ],
   providers: [
     ProductsService,
@@ -50,6 +58,8 @@ import { TaxonomyService } from './taxonomy.js';
     AdminBrandsService,
     AdminTagsService,
     AdminAttributesService,
+    AdminProductsService,
+    AdminVariantsService,
   ],
   exports: [ProductsService, TaxonomyService, SlugsService],
 })
