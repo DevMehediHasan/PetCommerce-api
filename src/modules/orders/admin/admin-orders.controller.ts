@@ -17,6 +17,7 @@ import {
   cancelSchema,
   deliveryFailedSchema,
   noteSchema,
+  refundCreateSchema,
   returnSchema,
   shippingSchema,
   statusChangeSchema,
@@ -132,6 +133,18 @@ export class AdminOrdersController {
     @Req() request: Request,
   ) {
     return this.orders.returnOrder(admin, this.actor(request, admin), id, body);
+  }
+
+  /** A pending refund (partial allowed), sent or recorded later via /admin/refunds/:id/process. */
+  @Post(':id/refunds')
+  @RequirePermission('refunds.create')
+  createRefund(
+    @CurrentAdmin() admin: AdminPrincipal,
+    @Param('id', { schema: uuidItem }) id: string,
+    @Body({ schema: refundCreateSchema }) body: z.output<typeof refundCreateSchema>,
+    @Req() request: Request,
+  ) {
+    return this.orders.createRefund(admin, this.actor(request, admin), id, body);
   }
 
   @Put(':id/note')

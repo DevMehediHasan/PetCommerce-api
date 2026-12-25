@@ -17,6 +17,8 @@ import {
   type PaymentGateway,
   type RefundInput,
   type RefundResult,
+  type RefundStatusInput,
+  type RefundStatusResult,
   type VerifiedPayment,
 } from './payment-gateway.js';
 
@@ -35,6 +37,27 @@ const STATE_TTL_SECONDS = 3 * 24 * 3600;
 const stateKey = (sessionId: string) => `mockpay:s:${sessionId}`;
 const VERIFY_DOWN_KEY = 'mockpay:verify-down';
 const CREATE_FAIL_KEY = 'mockpay:create-fail';
+const refundKey = (ref: string) => `mockpay:r:${ref}`;
+/** Simulations for the next N refund calls (tests and the dev page). */
+const REFUND_KEYS = {
+  /** The refund is made, then the answer is lost (timeout). */
+  lostAnswer: 'mockpay:refund-lost-answer',
+  /** The gateway is down before doing anything. */
+  down: 'mockpay:refund-down',
+  /** The gateway refuses the refund. */
+  refuse: 'mockpay:refund-refuse',
+  /** refundStatus() cannot be asked. */
+  statusDown: 'mockpay:refund-status-down',
+  /** Counters: refund() calls, refunds actually paid out. */
+  calls: 'mockpay:refund-calls',
+  paidOut: 'mockpay:refund-paid-out',
+} as const;
+
+interface MockRefund {
+  status: 'processed' | 'failed';
+  amount: number;
+  reference: string;
+}
 
 /** Decrements a "fail the next N calls" counter; true when this call must fail. */
 const TAKE_FAILURE = `
@@ -120,8 +143,77 @@ export class MockGateway implements PaymentGateway {
     };
   }
 
+  /**
+   * Idempotent by idempotencyRef like a real gateway: asking again for the same refund returns
+   * the first outcome and never pays out twice.
+   */
   async refund(input: RefundInput): Promise<RefundResult> {
-    return { status: 'processed', reference: `mock-refund-${input.idempotencyRef}`, raw: input };
+    await this.count(REFUND_KEYS.calls);
+    if (await this.takeFailure(REFUND_KEYS.down)) {
+      throw new GatewayUnavailableError('mock gateway: refund unavailable (simulated)');
+    }
+    const existing = await this.refundState(input.idempotencyRef);
+    if (existing) {
+      return { status: existing.status, reference: existing.reference, raw: existing };
+    }
+    const refused = await this.takeFailure(REFUND_KEYS.refuse);
+    const state: MockRefund = {
+      status: refused ? 'failed' : 'processed',
+      amount: input.amount,
+      reference: `MOCKRF-${input.idempotencyRef.slice(0, 8).toUpperCase()}`,
+    };
+    await this.redis.set(
+      refundKey(input.idempotencyRef),
+      JSON.stringify(state),
+      'EX',
+      STATE_TTL_SECONDS,
+    );
+    if (!refused) await this.count(REFUND_KEYS.paidOut);
+    if (await this.takeFailure(REFUND_KEYS.lostAnswer)) {
+      throw new GatewayUnavailableError('mock gateway: refund answer lost (simulated timeout)');
+    }
+    return { status: state.status, reference: state.reference, raw: state };
+  }
+
+  async refundStatus(input: RefundStatusInput): Promise<RefundStatusResult> {
+    if (await this.takeFailure(REFUND_KEYS.statusDown)) {
+      throw new GatewayUnavailableError('mock gateway: refund status unavailable (simulated)');
+    }
+    const state = await this.refundState(input.idempotencyRef);
+    if (!state) return { status: 'not_found', raw: null };
+    return { status: state.status, reference: state.reference, raw: state };
+  }
+
+  /** Simulation: the next N refund calls (lost answer, down, refused) or status checks fail. */
+  async failNextRefunds(
+    kind: 'lostAnswer' | 'down' | 'refuse' | 'statusDown',
+    count: number,
+  ): Promise<void> {
+    await this.redis.set(REFUND_KEYS[kind], String(count), 'EX', 3600);
+  }
+
+  /** Tests: refund() calls made and refunds actually paid out (since the last reset). */
+  async refundCounters(): Promise<{ calls: number; paidOut: number }> {
+    const [calls, paidOut] = await this.redis.mget(REFUND_KEYS.calls, REFUND_KEYS.paidOut);
+    return { calls: Number(calls ?? 0), paidOut: Number(paidOut ?? 0) };
+  }
+
+  private async refundState(ref: string): Promise<MockRefund | null> {
+    let value: string | null;
+    try {
+      value = await this.redis.get(refundKey(ref));
+    } catch (error) {
+      throw new GatewayUnavailableError((error as Error).message);
+    }
+    return value ? (JSON.parse(value) as MockRefund) : null;
+  }
+
+  private async count(key: string): Promise<void> {
+    try {
+      await this.redis.incr(key);
+    } catch {
+      // counters are for tests only
+    }
   }
 
   /* ─── Simulation (the dev page and tests) ─────────────────────────────── */

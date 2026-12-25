@@ -14,8 +14,14 @@ import { GATEWAY_TIMEOUTS, GatewayUnavailableError } from './gateway/payment-gat
 import { PaymentSettlementService } from './payment-settlement.service.js';
 import { PaymentSessionsService } from './payment-sessions.service.js';
 import { PaymentReconciliationService, RECONCILE_JOB } from './payment-reconciliation.service.js';
+import {
+  REFUND_RECONCILE_JOB,
+  RefundProcessingService,
+} from './refunds/refund-processing.service.js';
 
 export const SWEEP_EVERY_MS = 5 * 60_000;
+/** Refunds left processing (lost gateway answer, crash) are checked this often. */
+export const REFUND_RECONCILE_EVERY_MS = 60_000;
 /** Scheduler id and heartbeat name of the periodic sweep (shown by /health/ready). */
 export const SWEEP_JOB = 'orders-sweep';
 const SWEEP_BATCH = 200;
@@ -44,6 +50,7 @@ export class PaymentExpiryService implements OnModuleInit {
     private readonly sessions: PaymentSessionsService,
     private readonly settlement: PaymentSettlementService,
     private readonly reconciliation: PaymentReconciliationService,
+    private readonly refunds: RefundProcessingService,
     private readonly idempotency: IdempotencyService,
     private readonly queue: QueueService,
     private readonly heartbeat: JobHeartbeat,
@@ -59,9 +66,16 @@ export class PaymentExpiryService implements OnModuleInit {
       }
       if (job.name === 'sweep') await this.sweep();
       if (job.name === 'reconcile') await this.reconciliation.run();
+      if (job.name === 'refund-reconcile') await this.refunds.reconcile();
     });
     await this.queue.repeat(ORDERS_QUEUE, SWEEP_JOB, SWEEP_EVERY_MS, 'sweep');
     await this.queue.repeat(ORDERS_QUEUE, RECONCILE_JOB, SWEEP_EVERY_MS, 'reconcile');
+    await this.queue.repeat(
+      ORDERS_QUEUE,
+      REFUND_RECONCILE_JOB,
+      REFUND_RECONCILE_EVERY_MS,
+      'refund-reconcile',
+    );
   }
 
   async expire(orderId: string): Promise<ExpireOutcome> {

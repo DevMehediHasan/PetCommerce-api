@@ -136,6 +136,13 @@ export class OrderPaymentsService {
         WHERE id = ${variantId}::uuid AND stock >= ${quantity} AND deleted_at IS NULL
         RETURNING stock`;
       if (!row) return false;
+      // Archived / unpublished / deleted since: not sold again (the payment is refunded).
+      // Same check as order create, after the variant lock.
+      const [live] = await tx.$queryRaw<Array<{ live: boolean }>>`
+        SELECT (p.status = 'active' AND p.deleted_at IS NULL) AS live
+        FROM product_variants v JOIN products p ON p.id = v.product_id
+        WHERE v.id = ${variantId}::uuid`;
+      if (!live?.live) return false;
       await tx.inventoryMovement.create({
         data: {
           variantId,

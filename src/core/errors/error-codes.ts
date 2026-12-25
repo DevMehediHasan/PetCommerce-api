@@ -107,6 +107,16 @@ export const ErrorCode = {
   ORDER_NOT_PAID: 'ORDER_NOT_PAID',
   RETURN_WINDOW_PASSED: 'RETURN_WINDOW_PASSED',
   REFUND_EXCEEDS_PAID: 'REFUND_EXCEEDS_PAID',
+  // Refunds, payment review, customers (backend-defined, B5b-1b)
+  REFUND_NOT_FOUND: 'REFUND_NOT_FOUND',
+  REFUND_IN_PROGRESS: 'REFUND_IN_PROGRESS',
+  REFUND_NOT_PENDING: 'REFUND_NOT_PENDING',
+  REFUND_NEEDS_REVIEW: 'REFUND_NEEDS_REVIEW',
+  REVIEW_ALREADY_RESOLVED: 'REVIEW_ALREADY_RESOLVED',
+  REVIEW_ACTION_NOT_ALLOWED: 'REVIEW_ACTION_NOT_ALLOWED',
+  CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
+  /** Customer-facing (order create): cash on delivery refused for this order. */
+  COD_NOT_AVAILABLE: 'COD_NOT_AVAILABLE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

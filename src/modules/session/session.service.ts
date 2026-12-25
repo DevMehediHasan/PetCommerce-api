@@ -29,6 +29,26 @@ export const SESSION_RULES = {
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const cacheKey = (tokenHash: string) => `sess:c:${tokenHash}`;
+/** Set while a user's sessions are being revoked (block): cached lookups of them are refused. */
+const fenceKey = (userId: string) => `sess:u-revoked:${userId}`;
+/** Longer than cacheSeconds, so a lookup that read Postgres before the block cannot cache it. */
+const FENCE_SECONDS = 180;
+/**
+ * Cache values are `<userId>|<json>`. Reading refuses an entry whose user is fenced; writing
+ * refuses while the fence stands: one round trip each, no stale "active" snapshot survives a
+ * block (the DB path checks users.status).
+ */
+const READ_CACHE = `
+local v = redis.call('GET', KEYS[1])
+if not v then return false end
+local uid = string.match(v, '^([^|]+)|')
+if not uid then return false end
+if redis.call('EXISTS', ARGV[1] .. uid) == 1 then return false end
+return string.sub(v, string.len(uid) + 2)`;
+const WRITE_CACHE = `
+if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1`;
 
 export interface CustomerSession {
   sessionId: string;
@@ -159,6 +179,39 @@ export class SessionService {
     await this.dropCache(sessions.map((s) => s.tokenHash));
   }
 
+  /**
+   * Before a block commits: cached lookups of the user stop at once (Redis down: the DB path
+   * still checks users.status, so the block holds anyway once committed).
+   */
+  async fenceUser(userId: string): Promise<void> {
+    try {
+      await this.redis.set(fenceKey(userId), '1', 'EX', FENCE_SECONDS);
+    } catch (error) {
+      this.logger.warn(`Session fence not set: ${(error as Error).message}`);
+    }
+  }
+
+  /** Inside the block transaction: every live session of the user ends. Returns their hashes. */
+  async revokeAllInTx(
+    tx: Pick<PrismaService, 'customerSession'>,
+    userId: string,
+  ): Promise<string[]> {
+    const sessions = await tx.customerSession.findMany({
+      where: { userId, revokedAt: null },
+      select: { tokenHash: true },
+    });
+    await tx.customerSession.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: this.clock.now() },
+    });
+    return sessions.map((s) => s.tokenHash);
+  }
+
+  /** After the block commits. */
+  async dropCached(tokenHashes: string[]): Promise<void> {
+    await this.dropCache(tokenHashes);
+  }
+
   /** The user changed: cached snapshots of all their sessions are dropped. */
   async refreshUser(userId: string): Promise<void> {
     const sessions = await this.prisma.customerSession.findMany({
@@ -185,7 +238,8 @@ export class SessionService {
 
   private async readCache(tokenHash: string): Promise<CachedSession | null> {
     try {
-      const raw = await this.redis.get(cacheKey(tokenHash));
+      const raw = (await this.redis.eval(READ_CACHE, 1, cacheKey(tokenHash), 'sess:u-revoked:')) as
+        string | null;
       return raw ? (JSON.parse(raw) as CachedSession) : null;
     } catch (error) {
       this.logger.warn(`Session cache unavailable, reading Postgres: ${(error as Error).message}`);
@@ -195,11 +249,13 @@ export class SessionService {
 
   private async writeCache(tokenHash: string, session: CachedSession): Promise<void> {
     try {
-      await this.redis.set(
+      await this.redis.eval(
+        WRITE_CACHE,
+        2,
         cacheKey(tokenHash),
-        JSON.stringify(session),
-        'EX',
-        SESSION_RULES.cacheSeconds,
+        fenceKey(session.user.id),
+        `${session.user.id}|${JSON.stringify(session)}`,
+        String(SESSION_RULES.cacheSeconds),
       );
     } catch {
       // Cache only: Postgres stays the source of truth.

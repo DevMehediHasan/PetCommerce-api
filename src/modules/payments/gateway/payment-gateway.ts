@@ -67,6 +67,20 @@ export interface RefundResult {
   raw: unknown;
 }
 
+/** What the gateway knows about a refund we asked for (by our idempotencyRef). */
+export interface RefundStatusResult {
+  /** not_found = the gateway never received it: safe to send once more. */
+  status: 'processed' | 'pending' | 'failed' | 'not_found';
+  reference?: string;
+  raw: unknown;
+}
+
+export interface RefundStatusInput {
+  sessionId: string;
+  gatewayRef: string | null;
+  idempotencyRef: string;
+}
+
 /**
  * A payment gateway (mock now; SSLCommerz / bKash / Nagad later). Implementations never touch
  * the database: sessions, settlement and refunds live in the payments services.
@@ -78,6 +92,11 @@ export interface PaymentGateway {
   parseCallback(kind: 'ipn' | 'return', request: CallbackRequest): ParsedCallback | null;
   verify(ref: { sessionId: string; gatewayRef: string | null }): Promise<VerifiedPayment>;
   refund(input: RefundInput): Promise<RefundResult>;
+  /**
+   * MANDATORY: the refund's state at the gateway. Checked before any repeat of refund(): a
+   * refund whose answer was lost (timeout, crash) is never sent twice.
+   */
+  refundStatus(input: RefundStatusInput): Promise<RefundStatusResult>;
 }
 
 /** The gateway did not answer (down, timeout, 5xx). Never means "not paid". */
@@ -106,4 +125,9 @@ export async function gatewayCall<T>(work: () => Promise<T>, timeoutMs: number):
 }
 
 /** Default deadlines (ms). Retry/pay verifies old sessions with the short one. */
-export const GATEWAY_TIMEOUTS = { create: 10_000, verify: 10_000, quickVerify: 3_000 } as const;
+export const GATEWAY_TIMEOUTS = {
+  create: 10_000,
+  verify: 10_000,
+  quickVerify: 3_000,
+  refund: 15_000,
+} as const;

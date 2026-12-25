@@ -19,6 +19,7 @@ import { CouponsService } from '../../coupons/coupons.service.js';
 import { SettingsService } from '../../settings/settings.service.js';
 import { sortedUnique } from '../order-locks.js';
 import { type OrderRow, toOrder } from '../order-mappers.js';
+import { orderRefundable, SEPARATE_MONEY_REASONS } from '../order-refunds.js';
 import { OrderReleaseService } from '../order-release.service.js';
 import { canTransition, ORDER_TRANSITIONS } from '../order-state.js';
 
@@ -131,13 +132,34 @@ export const listSchema = z.object({
   to: z.iso.date().optional(),
   needsReview: z.boolean().optional(),
   sort: z.enum(['newest', 'oldest', 'total_desc', 'total_asc']).optional(),
+  /** Internal: one customer's account orders (admin customers). */
+  userId: z.uuid().optional(),
 });
 export type OrderListFilters = z.output<typeof listSchema>;
 
-/* ─── Views ───────────────────────────────────────────────────────────────── */
+/** Staff refunds by hand; automatic reasons (duplicate, late, mismatch, review) are not allowed. */
+export const MANUAL_REFUND_REASONS = [
+  'customer_return',
+  'partial_return',
+  'missing_item',
+  'damaged_item',
+  'price_adjustment',
+  'goodwill',
+  'other',
+] as const;
+export const refundCreateSchema = z
+  .strictObject({
+    amount: z.number().int().positive(),
+    method: z.enum(['bkash', 'nagad', 'bank', 'card']).optional(),
+    reason: z.enum(MANUAL_REFUND_REASONS),
+    note: z.string().trim().min(1).max(1000).optional(),
+  })
+  .refine((v) => v.reason !== 'other' || !!v.note, {
+    message: 'Add a note for "other"',
+    path: ['note'],
+  });
 
-/** Refund reasons that are not money for the order itself (an extra or a mismatched payment). */
-const SEPARATE_MONEY_REASONS = ['duplicate_payment', 'late_payment', 'amount_mismatch'];
+/* ─── Views ───────────────────────────────────────────────────────────────── */
 
 /** 01712345678 → 017•••••678 (lists). */
 export function maskPhone(phone: string): string {
@@ -242,6 +264,7 @@ export class AdminOrdersService {
       if (/^01[3-9]\d{8}$/.test(phone)) and.push({ phone });
       else and.push({ orderNumber: q.toUpperCase() });
     }
+    if (filters.userId) and.push({ userId: filters.userId });
     if (filters.status) and.push({ status: filters.status });
     if (filters.paymentStatus) and.push({ paymentStatus: filters.paymentStatus });
     if (filters.paymentMethod) and.push({ paymentMethod: filters.paymentMethod });
@@ -253,7 +276,7 @@ export class AdminOrdersService {
       and.push({ createdAt: { lt: end } });
     }
     if (filters.needsReview !== undefined) {
-      const some = { payments: { some: { reviewReason: { not: null } } } };
+      const some = { payments: { some: { reviewReason: { not: null }, reviewResolution: null } } };
       and.push(filters.needsReview ? some : { NOT: some });
     }
     const where: Prisma.OrderWhereInput = { AND: and };
@@ -273,7 +296,10 @@ export class AdminOrdersService {
         take: page.pageSize,
         include: {
           items: { select: { quantity: true } },
-          payments: { where: { reviewReason: { not: null } }, select: { id: true } },
+          payments: {
+            where: { reviewReason: { not: null }, reviewResolution: null },
+            select: { id: true },
+          },
         },
       }),
       this.prisma.order.count({ where }),
@@ -427,7 +453,8 @@ export class AdminOrdersService {
       const now = this.clock.now();
       // Payments (lock order 3) before the release's variants (4).
       const refund =
-        order.paymentStatus === 'paid'
+        // Paid: the rest of the order's money (none left, e.g. refunded by hand: no row).
+        order.paymentStatus === 'paid' && (await this.refundable(tx, order)) > 0
           ? await this.queueRefund(tx, order, { reason: 'admin_cancel', now })
           : null;
       await this.release.release(tx, order, {
@@ -472,7 +499,8 @@ export class AdminOrdersService {
       const lines = dispositions(order, input.items, false);
       const now = this.clock.now();
       const refund =
-        order.paymentStatus === 'paid'
+        // Paid: the rest of the order's money (none left, e.g. refunded by hand: no row).
+        order.paymentStatus === 'paid' && (await this.refundable(tx, order)) > 0
           ? await this.queueRefund(tx, order, { reason: 'delivery_failed', now })
           : null;
       await this.restock(tx, order, lines, admin.adminId, now);
@@ -590,6 +618,45 @@ export class AdminOrdersService {
     return this.get(admin, id);
   }
 
+  /**
+   * A refund staff record by hand (partial allowed). Under the order row lock, so it can never
+   * pass the ceiling together with a return, cancel or another refund. No order version: the
+   * order itself does not change; the ceiling is what matters.
+   */
+  async createRefund(
+    admin: AdminPrincipal,
+    actor: AuditActor,
+    id: string,
+    input: z.output<typeof refundCreateSchema>,
+  ) {
+    const refund = await this.write(async (tx) => {
+      const order = await this.release.lockOrder(tx, { id });
+      if (!order) throw notFound();
+      const now = this.clock.now();
+      const created = await this.queueRefund(tx, order, {
+        reason: input.reason,
+        now,
+        amount: input.amount,
+        method: input.method,
+        note: input.note,
+      });
+      await this.audit.record(tx, actor, {
+        action: 'refund.created',
+        entityType: 'refund',
+        entityId: created.id,
+        after: {
+          orderId: id,
+          amount: created.amount,
+          method: created.method,
+          reason: created.reason,
+          note: input.note ?? null,
+        },
+      });
+      return created;
+    });
+    return { id: refund.id, order: await this.get(admin, id) };
+  }
+
   async setNote(
     admin: AdminPrincipal,
     actor: AuditActor,
@@ -629,7 +696,7 @@ export class AdminOrdersService {
   private async queueRefund(
     tx: Tx,
     order: OrderRow,
-    options: { reason: string; now: Date; amount?: number; method?: RefundMethod },
+    options: { reason: string; now: Date; amount?: number; method?: RefundMethod; note?: string },
   ) {
     const refundable = await this.refundable(tx, order);
     const amount = options.amount ?? refundable;
@@ -668,26 +735,18 @@ export class AdminOrdersService {
         method,
         status: 'pending',
         reason: options.reason,
+        note: options.note ?? null,
         createdAt: options.now,
         updatedAt: options.now,
       },
     });
   }
 
-  private async refundable(
+  private refundable(
     db: Tx | PrismaService,
     order: Pick<OrderRow, 'id' | 'total' | 'paymentStatus'>,
   ) {
-    if (order.paymentStatus !== 'paid') return 0;
-    const refunded = await db.refund.aggregate({
-      where: {
-        orderId: order.id,
-        status: { not: 'failed' },
-        OR: [{ reason: null }, { reason: { notIn: SEPARATE_MONEY_REASONS } }],
-      },
-      _sum: { amount: true },
-    });
-    return Math.max(0, order.total - (refunded._sum.amount ?? 0));
+    return orderRefundable(db, order);
   }
 
   /** Restock lines (ledger return_restock) and record every line's disposition. */
@@ -809,6 +868,9 @@ export class AdminOrdersService {
         capturedAmount: p.capturedAmount,
         gatewayTxnId: p.gatewayTxnId,
         reviewReason: p.reviewReason,
+        reviewResolution: p.reviewResolution,
+        reviewNote: p.reviewNote,
+        reviewResolvedAt: p.reviewResolvedAt ? iso(p.reviewResolvedAt) : null,
         paidAt: p.paidAt ? iso(p.paidAt) : null,
         createdAt: iso(p.createdAt),
       })),
@@ -819,7 +881,14 @@ export class AdminOrdersService {
         method: r.method,
         status: r.status,
         reason: r.reason,
+        mode: r.mode,
         reference: r.reference,
+        attempts: r.attempts,
+        lastError: r.lastError,
+        resolution: r.resolution,
+        reviewReason: r.reviewReason,
+        note: r.note,
+        version: r.version,
         processedAt: r.processedAt ? iso(r.processedAt) : null,
         createdAt: iso(r.createdAt),
       })),

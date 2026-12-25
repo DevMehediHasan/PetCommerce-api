@@ -129,10 +129,47 @@ export class PaymentSettlementService {
     return result;
   }
 
+  /**
+   * Staff accepted a payment under review (session mismatch) for its order: the SAME settle
+   * path as a gateway result, with the session check waived. `onLocked` runs first under the
+   * order and payment locks (resolution check + record); a result that is not a settlement
+   * (another review) is returned so the caller can roll back by throwing.
+   */
+  async applyReviewed(
+    payment: Pick<Payment, 'id' | 'orderId' | 'sessionId'>,
+    verified: VerifiedPayment,
+    onLocked: (tx: Prisma.TransactionClient, locked: Payment) => Promise<void>,
+    onResult: (tx: Prisma.TransactionClient, result: SettleResult) => Promise<void>,
+  ): Promise<SettleResult> {
+    const keys = await this.orderPayments.reviveLockKeys(
+      this.prisma,
+      await this.prisma.order.findUniqueOrThrow({
+        where: { id: payment.orderId },
+        select: { couponId: true, phone: true, userId: true },
+      }),
+    );
+    const result = await this.release.transaction(async (tx) => {
+      await lockKeys(tx, keys);
+      await this.release.lockOrder(tx, { id: payment.orderId });
+      await onLocked(tx, await this.sessions.lock(tx, payment.id));
+      const applied = await this.apply(tx, payment, verified, { trustSession: true });
+      await onResult(tx, applied); // may throw to roll back
+      return applied;
+    });
+    if (result.kind === 'refund') {
+      this.logger.warn(`Reviewed payment to refund (${result.reason}): payment ${payment.id}`);
+    }
+    if ((result.kind === 'paid' && result.first) || result.kind === 'revived') {
+      await this.afterPaid(result.order);
+    }
+    return result;
+  }
+
   private async apply(
     tx: Prisma.TransactionClient,
     { id: paymentId, orderId }: Pick<Payment, 'id' | 'orderId'>,
     verified: VerifiedPayment,
+    options: { trustSession?: boolean } = {},
   ): Promise<SettleResult> {
     const now = this.clock.now();
     // order row → payment row (orderId never changes).
@@ -148,7 +185,9 @@ export class PaymentSettlementService {
       reason,
     });
 
-    if (verified.sessionId !== payment.sessionId) return review('session_mismatch');
+    if (!options.trustSession && verified.sessionId !== payment.sessionId) {
+      return review('session_mismatch');
+    }
 
     switch (verified.status) {
       case 'pending':

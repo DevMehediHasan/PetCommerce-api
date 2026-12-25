@@ -40,6 +40,7 @@ import {
   IdempotencyService,
 } from './idempotency.service.js';
 import { OrderExpiryService } from './order-expiry.service.js';
+import { BlockedPhonesService } from './blocked-phones.service.js';
 import { couponLockKeys, lockKeys, sortedUnique } from './order-locks.js';
 import { ORDER_INCLUDE, toOrder } from './order-mappers.js';
 import { OrderReleaseService } from './order-release.service.js';
@@ -125,6 +126,7 @@ export class OrderCreateService {
     private readonly cart: CartService,
     private readonly sessions: PaymentSessionsService,
     private readonly orderPayments: OrderPaymentsService,
+    private readonly blockedPhones: BlockedPhonesService,
     @InjectEnv() private readonly env: Env,
     @InjectClock() private readonly clock: Clock,
   ) {}
@@ -365,6 +367,9 @@ export class OrderCreateService {
           ordersSettings.maxUnpaidOnlineOrders,
         );
       } else {
+        // Inside the transaction, after the COD lock: a block committed before this point
+        // applies, an unblock frees COD for the very next order. Guest and account alike.
+        await this.blockedPhones.assertCodAllowed(tx, [phone, user?.phone]);
         await this.assertPendingCodLimit(
           tx,
           phone,

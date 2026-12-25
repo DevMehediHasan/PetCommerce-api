@@ -212,6 +212,8 @@ enum RefundMethod {
 
 enum RefundStatus {
   pending
+  /// Sent to the gateway, answer not final yet (B5b-1b). Never set to failed without knowing.
+  processing
   processed
   failed
 
@@ -927,6 +929,18 @@ model OrderItem {
   @@map("order_items")
 }
 
+/// Phones that may not order cash on delivery (fake COD orders). Online payment stays open.
+/// Normalized 01XXXXXXXXX (CHECK). Guest and account orders alike.
+model BlockedPhone {
+  phone       String     @id
+  reason      String
+  blockedById String?    @map("blocked_by") @db.Uuid
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  blockedBy   AdminUser? @relation(fields: [blockedById], references: [id], onDelete: SetNull)
+
+  @@map("blocked_phones")
+}
+
 /// What happened to each line of a returned order (whole-order returns only). "restock" lines
 /// have an inventory_movements row (return_restock); "damaged" ones do not (stock unchanged,
 /// and the ledger CHECK delta <> 0 forbids an empty row).
@@ -998,34 +1012,40 @@ model IdempotencyKey {
 // ─── Payments ────────────────────────────────────────────────────────────────────────────
 
 model Payment {
-  id               String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  orderId          String               @map("order_id") @db.Uuid
-  method           PaymentMethod
-  gateway          String
-  sessionId        String               @unique @map("session_id")
-  amount           Int
-  currency         String               @default("BDT") @db.Char(3)
-  status           PaymentSessionStatus @default(pending)
-  gatewayTxnId     String?              @unique @map("gateway_txn_id")
+  id                 String               @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orderId            String               @map("order_id") @db.Uuid
+  method             PaymentMethod
+  gateway            String
+  sessionId          String               @unique @map("session_id")
+  amount             Int
+  currency           String               @default("BDT") @db.Char(3)
+  status             PaymentSessionStatus @default(pending)
+  gatewayTxnId       String?              @unique @map("gateway_txn_id")
   /// The gateway's own id for the session (bKash paymentID, SSLCommerz sessionkey).
-  gatewayRef       String?              @map("gateway_ref")
+  gatewayRef         String?              @map("gateway_ref")
   /// What the gateway's server-side verify says was actually captured (refund ceiling).
-  capturedAmount   Int?                 @map("captured_amount")
-  capturedCurrency String?              @map("captured_currency") @db.Char(3)
+  capturedAmount     Int?                 @map("captured_amount")
+  capturedCurrency   String?              @map("captured_currency") @db.Char(3)
   /// Staff only: why this payment needs manual review (txn_conflict, amount_mismatch,
   /// currency_mismatch, session_mismatch, duplicate_payment, late_payment). NEVER in customer APIs.
-  reviewReason     String?              @map("review_reason")
+  reviewReason       String?              @map("review_reason")
+  /// How staff settled the review: refund_captured | apply_to_order | dismissed (CHECK).
+  reviewResolution   String?              @map("review_resolution")
+  reviewNote         String?              @map("review_note")
+  reviewResolvedById String?              @map("review_resolved_by") @db.Uuid
+  reviewResolvedAt   DateTime?            @map("review_resolved_at") @db.Timestamptz(3)
+  reviewResolvedBy   AdminUser?           @relation("PaymentReviewResolver", fields: [reviewResolvedById], references: [id], onDelete: SetNull)
   /// Last server-side verify with the gateway (reconciliation paces itself with it).
-  lastVerifiedAt   DateTime?            @map("last_verified_at") @db.Timestamptz(3)
+  lastVerifiedAt     DateTime?            @map("last_verified_at") @db.Timestamptz(3)
   /// Set once the gateway gave a final answer (paid / failed / cancelled): never re-checked.
-  gatewayFinalAt   DateTime?            @map("gateway_final_at") @db.Timestamptz(3)
-  expiresAt        DateTime?            @map("expires_at") @db.Timestamptz(3)
-  paidAt           DateTime?            @map("paid_at") @db.Timestamptz(3)
-  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
-  order            Order                @relation(fields: [orderId], references: [id])
-  events           PaymentEvent[]
-  refunds          Refund[]
+  gatewayFinalAt     DateTime?            @map("gateway_final_at") @db.Timestamptz(3)
+  expiresAt          DateTime?            @map("expires_at") @db.Timestamptz(3)
+  paidAt             DateTime?            @map("paid_at") @db.Timestamptz(3)
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  order              Order                @relation(fields: [orderId], references: [id])
+  events             PaymentEvent[]
+  refunds            Refund[]
 
   @@index([orderId])
   /// Reconciliation: sessions without a final gateway answer.
@@ -1055,28 +1075,50 @@ model PaymentEvent {
 
 /// Sum of refunds ≤ order total: checked in a transaction that locks the order row.
 model Refund {
-  id            String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  orderId       String       @map("order_id") @db.Uuid
+  id                  String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orderId             String       @map("order_id") @db.Uuid
   /// null for cash on delivery.
-  paymentId     String?      @map("payment_id") @db.Uuid
-  amount        Int
-  method        RefundMethod
-  status        RefundStatus @default(pending)
-  reference     String?
-  reason        String?
-  processedById String?      @map("processed_by") @db.Uuid
-  processedAt   DateTime?    @map("processed_at") @db.Timestamptz(3)
-  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
-  order         Order        @relation(fields: [orderId], references: [id])
-  payment       Payment?     @relation(fields: [paymentId], references: [id])
-  processedBy   AdminUser?   @relation(fields: [processedById], references: [id], onDelete: SetNull)
+  paymentId           String?      @map("payment_id") @db.Uuid
+  amount              Int
+  method              RefundMethod
+  status              RefundStatus @default(pending)
+  reference           String?
+  reason              String?
+  processedById       String?      @map("processed_by") @db.Uuid
+  processedAt         DateTime?    @map("processed_at") @db.Timestamptz(3)
+  /// gateway | manual (CHECK). Gateway only for refunds of a payment.
+  mode                String?      @map("mode")
+  /// Gateway refund calls made.
+  attempts            Int          @default(0)
+  /// Staff only. Never holds references, phones or emails.
+  lastError           String?      @map("last_error")
+  /// The gateway's own id for the refund.
+  gatewayRef          String?      @map("gateway_ref")
+  /// Lease of the current gateway attempt (processing): reconcile / manual resolve wait for it.
+  processingStartedAt DateTime?    @map("processing_started_at") @db.Timestamptz(3)
+  /// First gateway call: such a refund is never paid out by hand (the gateway may still pay it).
+  gatewayAttemptedAt  DateTime?    @map("gateway_attempted_at") @db.Timestamptz(3)
+  /// How staff settled an unknown outcome: manual_processed | not_refunded.
+  resolution          String?
+  /// Set when the gateway later reports "processed" for a refund staff marked not refunded.
+  reviewReason        String?      @map("review_reason")
+  /// Staff note (audit).
+  note                String?
+  /// Bumped by a trigger on every update.
+  version             Int          @default(1)
+  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  order               Order        @relation(fields: [orderId], references: [id])
+  payment             Payment?     @relation(fields: [paymentId], references: [id])
+  processedBy         AdminUser?   @relation(fields: [processedById], references: [id], onDelete: SetNull)
 
   /// At most one automatic refund per payment (the refund ceiling itself is a trigger in
   /// migration 20261225091000: refunds of a payment never exceed its captured_amount).
   @@unique([paymentId], map: "refunds_auto_payment_key", where: raw("(reason = ANY (ARRAY['duplicate_payment'::text, 'late_payment'::text, 'amount_mismatch'::text]))"))
   @@index([orderId])
   @@index([paymentId])
+  @@index([processingStartedAt], map: "refunds_processing_idx", where: raw("(status = 'processing'::refund_status)"))
+  @@index([status, createdAt])
   @@map("refunds")
 }
 
@@ -1349,16 +1391,18 @@ model AdminUser {
   updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   role                 Role      @relation(fields: [roleId], references: [id])
 
-  sessions           AdminSession[]
-  recoveryCodes      AdminRecoveryCode[]
-  media              Media[]
-  auditLogs          AuditLog[]
-  inventoryMovements InventoryMovement[]
-  orderStatusEvents  OrderStatusEvent[]
-  orderReturnItems   OrderReturnItem[]
-  refunds            Refund[]
-  moderatedReviews   Review[]
-  settings           Setting[]
+  sessions               AdminSession[]
+  recoveryCodes          AdminRecoveryCode[]
+  media                  Media[]
+  auditLogs              AuditLog[]
+  inventoryMovements     InventoryMovement[]
+  orderStatusEvents      OrderStatusEvent[]
+  orderReturnItems       OrderReturnItem[]
+  resolvedPaymentReviews Payment[]           @relation("PaymentReviewResolver")
+  blockedPhones          BlockedPhone[]
+  refunds                Refund[]
+  moderatedReviews       Review[]
+  settings               Setting[]
 
   @@index([roleId])
   @@map("admin_users")
