@@ -790,6 +790,8 @@ model Coupon {
   perCustomerLimit Int?       @map("per_customer_limit")
   firstOrderOnly   Boolean    @default(false) @map("first_order_only")
   isActive         Boolean    @default(true) @map("is_active")
+  /// Bumped by a trigger on every update (staff forms send it back: 409 on change).
+  version          Int        @default(1)
   createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt        DateTime?  @map("deleted_at") @db.Timestamptz(3)
@@ -1142,6 +1144,10 @@ model Review {
   status             ReviewStatus @default(pending)
   moderatedById      String?      @map("moderated_by") @db.Uuid
   moderatedAt        DateTime?    @map("moderated_at") @db.Timestamptz(3)
+  /// Staff only, never shown to customers.
+  moderationNote     String?      @map("moderation_note")
+  /// Bumped by a trigger on every update.
+  version            Int          @default(1)
   createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
   product            Product      @relation(fields: [productId], references: [id])
@@ -1296,20 +1302,28 @@ model Faq {
 // ─── Support ─────────────────────────────────────────────────────────────────────────────
 
 model ContactMessage {
-  id        String         @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  id           String         @id @default(dbgenerated("uuidv7()")) @db.Uuid
   /// Returned to the customer, e.g. "CS-7K3M9Q" (frontend mock format).
-  ticketId  String         @unique @map("ticket_id")
-  name      String
-  phone     String?
-  email     String?
-  subject   ContactSubject
-  message   String
-  userId    String?        @map("user_id") @db.Uuid
-  ipHash    String?        @map("ip_hash")
-  status    ContactStatus  @default(open)
-  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
-  user      User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ticketId     String         @unique @map("ticket_id")
+  name         String
+  phone        String?
+  email        String?
+  subject      ContactSubject
+  message      String
+  userId       String?        @map("user_id") @db.Uuid
+  ipHash       String?        @map("ip_hash")
+  status       ContactStatus  @default(open)
+  /// Staff only.
+  internalNote String?        @map("internal_note")
+  handledById  String?        @map("handled_by") @db.Uuid
+  /// Set while status = resolved (CHECK).
+  resolvedAt   DateTime?      @map("resolved_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version      Int            @default(1)
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  handledBy    AdminUser?     @relation(fields: [handledById], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@map("contact_messages")
@@ -1323,6 +1337,8 @@ model Setting {
   key         String     @id
   value       Json
   updatedById String?    @map("updated_by") @db.Uuid
+  /// Bumped by a trigger on every update.
+  version     Int        @default(1)
   updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
   updatedBy   AdminUser? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
 
@@ -1400,6 +1416,7 @@ model AdminUser {
   orderReturnItems       OrderReturnItem[]
   resolvedPaymentReviews Payment[]           @relation("PaymentReviewResolver")
   blockedPhones          BlockedPhone[]
+  handledContactMessages ContactMessage[]
   refunds                Refund[]
   moderatedReviews       Review[]
   settings               Setting[]

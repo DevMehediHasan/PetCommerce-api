@@ -25,6 +25,9 @@ export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
  * The rows are locked first in id order, so two such writers (or one and an order) never
  * deadlock on overlapping products.
  *
+ * `only: 'rating'` (review approve/reject): just rating_average / rating_count, from APPROVED
+ * reviews only. Caller holds the product row lock, so parallel moderation stays exact.
+ *
  * `only: 'stock'` (order create/cancel/expiry): just the variant-derived columns, and a row is
  * written (and locked) only when a value actually changes — every order touches its products,
  * so unchanged rows must not serialize concurrent orders. Callers pass ids SORTED (lock order:
@@ -33,12 +36,13 @@ export type RawSqlClient = Pick<PrismaClient, '$executeRaw' | '$queryRaw'>;
 export async function recomputeProductAggregates(
   db: RawSqlClient,
   productIds?: readonly string[],
-  options: { only?: 'stock' | 'search' } = {},
+  options: { only?: 'stock' | 'search' | 'rating' } = {},
 ): Promise<number> {
   const ids = productIds ? [...productIds] : null;
   if (ids && !ids.length) return 0;
   if (options.only === 'stock') return recomputeStockColumns(db, ids);
   if (options.only === 'search') return recomputeSearchVector(db, ids);
+  if (options.only === 'rating') return recomputeRating(db, ids);
   return db.$executeRaw`
     WITH target AS (
       SELECT id FROM products WHERE ${ids}::uuid[] IS NULL OR id = ANY(${ids}::uuid[])
@@ -85,6 +89,21 @@ export async function recomputeProductAggregates(
     JOIN r ON r.product_id = v.product_id
     LEFT JOIN product_variants lv ON lv.id = v.listing_variant_id
     WHERE p.id = v.product_id`;
+}
+
+async function recomputeRating(db: RawSqlClient, ids: string[] | null): Promise<number> {
+  return db.$executeRaw`
+    WITH r AS (
+      SELECT p.id AS product_id,
+        count(rv.id)::int AS rating_count,
+        coalesce(round(avg(rv.rating)::numeric, 1), 0) AS rating_average
+      FROM products p
+      LEFT JOIN reviews rv ON rv.product_id = p.id AND rv.status = 'approved'
+      WHERE ${ids}::uuid[] IS NULL OR p.id = ANY(${ids}::uuid[])
+      GROUP BY p.id
+    )
+    UPDATE products p SET rating_count = r.rating_count, rating_average = r.rating_average
+    FROM r WHERE p.id = r.product_id`;
 }
 
 async function recomputeStockColumns(db: RawSqlClient, ids: string[] | null): Promise<number> {

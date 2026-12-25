@@ -136,7 +136,7 @@ beforeAll(async () => {
   // seed:base default is 3; most tests place many COD orders per customer (the limit has its own test).
   const orders = await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } });
   expect((orders.value as { maxPendingCodOrders: number }).maxPendingCodOrders).toBe(3);
-  await setCodLimit(1000);
+  await setCodLimit(20);
 
   const area = (zone: 'inside_dhaka' | 'outside_dhaka') =>
     prisma.area.findFirstOrThrow({
@@ -1261,12 +1261,14 @@ describe('concurrency', () => {
     // Plenty of stock: all 20 succeed, both variants −20.
     const d = await variant(100);
     const e = await variant(100);
+    // A second customer: the pending-COD guard allows at most 20 per phone (settings bound).
+    const second = await customer();
     const many = await Promise.all(
       Array.from({ length: 20 }, (_, i) =>
         place(
-          b,
+          second.b,
           orderBody(
-            phone,
+            second.phone,
             i % 2
               ? [
                   { variantId: d.id, quantity: 1 },
@@ -1360,7 +1362,7 @@ describe('concurrency', () => {
       expect(errorCode(await cod().expect(409))).toBe('TOO_MANY_PENDING_ORDERS');
       report('pending COD ×5, limit 3', counts);
     } finally {
-      await setCodLimit(1000);
+      await setCodLimit(20);
     }
   });
 
@@ -1384,7 +1386,7 @@ describe('concurrency', () => {
       ).expect(409);
       expect(errorCode(res)).toBe('TOO_MANY_PENDING_ORDERS');
     } finally {
-      await setCodLimit(1000);
+      await setCodLimit(20);
     }
   });
 

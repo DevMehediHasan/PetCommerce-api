@@ -2,7 +2,10 @@ import { Injectable, Module } from '@nestjs/common';
 
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import type { Coupon, Prisma } from '../../generated/prisma/client.js';
+import { AdminModule } from '../admin/admin.module.js';
 import type { CouponRecord } from '../pricing/pricing.js';
+import { AdminCouponsController } from './admin/admin-coupons.controller.js';
+import { AdminCouponsService } from './admin/admin-coupons.service.js';
 
 type Db = Prisma.TransactionClient;
 
@@ -67,11 +70,24 @@ export class CouponsService {
    * its limit (concurrent orders cannot overshoot the limit). false = limit reached/disabled.
    */
   async claim(tx: Db, couponId: string): Promise<boolean> {
+    return (await this.claimOrReason(tx, couponId)) === 'ok';
+  }
+
+  /**
+   * Like claim(), and says why not: 'invalid' (deactivated or deleted since the order was
+   * priced) or 'limit'. The UPDATE waits for a staff edit holding the coupon row and re-checks
+   * after it, so an order is either placed under the rules it was priced with or refused —
+   * never in between.
+   */
+  async claimOrReason(tx: Db, couponId: string): Promise<'ok' | 'invalid' | 'limit'> {
     const updated = await tx.$executeRaw`
       UPDATE coupons SET used_count = used_count + 1, updated_at = now()
       WHERE id = ${couponId}::uuid AND is_active AND deleted_at IS NULL
         AND (usage_limit IS NULL OR used_count < usage_limit)`;
-    return updated === 1;
+    if (updated === 1) return 'ok';
+    const [row] = await tx.$queryRaw<Array<{ live: boolean }>>`
+      SELECT (is_active AND deleted_at IS NULL) AS live FROM coupons WHERE id = ${couponId}::uuid`;
+    return row?.live ? 'limit' : 'invalid';
   }
 
   async recordRedemption(
@@ -99,5 +115,10 @@ export class CouponsService {
   }
 }
 
-@Module({ providers: [CouponsService], exports: [CouponsService] })
+@Module({
+  imports: [AdminModule],
+  controllers: [AdminCouponsController],
+  providers: [CouponsService, AdminCouponsService],
+  exports: [CouponsService],
+})
 export class CouponsModule {}

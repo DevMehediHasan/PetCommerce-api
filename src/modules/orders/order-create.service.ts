@@ -428,7 +428,11 @@ export class OrderCreateService {
             'This coupon is only for your first order.',
           );
         }
-        if (!(await this.coupons.claim(tx, coupon.id))) {
+        const claim = await this.coupons.claimOrReason(tx, coupon.id);
+        if (claim === 'invalid') {
+          throw new AppException(422, ErrorCode.COUPON_INVALID, 'This coupon code is not valid.');
+        }
+        if (claim === 'limit') {
           throw new AppException(
             422,
             ErrorCode.COUPON_LIMIT_REACHED,

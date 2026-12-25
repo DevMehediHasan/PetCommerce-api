@@ -58,8 +58,8 @@ beforeAll(async () => {
     data: {
       value: {
         ...(orders.value as object),
-        maxPendingCodOrders: 1000,
-        maxUnpaidOnlineOrders: 1000,
+        maxPendingCodOrders: 20,
+        maxUnpaidOnlineOrders: 20,
       },
     },
   });

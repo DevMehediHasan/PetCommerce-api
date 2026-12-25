@@ -2,7 +2,10 @@ import { Body, Controller, HttpCode, Module, Post, Req, Res } from '@nestjs/comm
 import type { Request, Response } from 'express';
 
 import type { ContactMessageResult } from '../../contract/types/index.js';
+import { AdminModule } from '../admin/admin.module.js';
 import { SessionModule } from '../session/session.module.js';
+import { AdminContactController } from './admin/admin-contact.controller.js';
+import { AdminContactService } from './admin/admin-contact.service.js';
 import { ContactService } from './contact.service.js';
 
 @Controller('contact')
@@ -22,8 +25,8 @@ export class ContactController {
 }
 
 @Module({
-  imports: [SessionModule],
-  controllers: [ContactController],
-  providers: [ContactService],
+  imports: [AdminModule, SessionModule],
+  controllers: [ContactController, AdminContactController],
+  providers: [ContactService, AdminContactService],
 })
 export class SupportModule {}

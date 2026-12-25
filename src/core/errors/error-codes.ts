@@ -117,6 +117,12 @@ export const ErrorCode = {
   CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
   /** Customer-facing (order create): cash on delivery refused for this order. */
   COD_NOT_AVAILABLE: 'COD_NOT_AVAILABLE',
+  // Coupons, reviews, contact messages (backend-defined, B5b-2)
+  COUPON_NOT_FOUND: 'COUPON_NOT_FOUND',
+  COUPON_CODE_TAKEN: 'COUPON_CODE_TAKEN',
+  COUPON_IN_USE: 'COUPON_IN_USE',
+  REVIEW_NOT_FOUND: 'REVIEW_NOT_FOUND',
+  CONTACT_MESSAGE_NOT_FOUND: 'CONTACT_MESSAGE_NOT_FOUND',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

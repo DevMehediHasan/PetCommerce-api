@@ -380,8 +380,34 @@ describe('Orders, coupons, payments', () => {
   it('coupon value must fit its type; codes are case-insensitive', async () => {
     const base = { description: 'x', startsAt: new Date() };
     await expectRejected(
-      prisma.coupon.create({ data: { ...base, code: 'BIG', type: 'percentage', value: 150 } }),
+      prisma.coupon.create({
+        data: { ...base, code: 'BIG', type: 'percentage', value: 150, maxDiscount: 50_000 },
+      }),
       'coupons_value_by_type',
+    );
+    // A percentage coupon needs a cap; other types carry none.
+    await expectRejected(
+      prisma.coupon.create({ data: { ...base, code: 'NOCAP', type: 'percentage', value: 10 } }),
+      'coupons_max_discount_by_type',
+    );
+    await expectRejected(
+      prisma.coupon.create({
+        data: { ...base, code: 'FIXCAP', type: 'fixed', value: 10_000, maxDiscount: 5_000 },
+      }),
+      'coupons_max_discount_by_type',
+    );
+    await expectRejected(
+      prisma.coupon.create({
+        data: {
+          ...base,
+          code: 'PERCUST',
+          type: 'fixed',
+          value: 10_000,
+          usageLimit: 5,
+          perCustomerLimit: 6,
+        },
+      }),
+      'coupons_per_customer_within_usage',
     );
     await expectRejected(
       prisma.coupon.create({ data: { ...base, code: 'SHIP', type: 'free_shipping', value: 100 } }),
@@ -405,6 +431,7 @@ describe('Orders, coupons, payments', () => {
         description: '10%',
         type: 'percentage',
         value: 10,
+        maxDiscount: 50_000,
         startsAt: new Date(),
       },
     });

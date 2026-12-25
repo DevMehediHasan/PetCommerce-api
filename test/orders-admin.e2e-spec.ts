@@ -51,7 +51,7 @@ beforeAll(async () => {
   const orders = await prisma.setting.findUniqueOrThrow({ where: { key: 'orders' } });
   await prisma.setting.update({
     where: { key: 'orders' },
-    data: { value: { ...(orders.value as object), maxPendingCodOrders: 1000 } },
+    data: { value: { ...(orders.value as object), maxPendingCodOrders: 20 } },
   });
   const area = await prisma.area.findFirstOrThrow({
     where: { shippingZone: 'inside_dhaka' },
