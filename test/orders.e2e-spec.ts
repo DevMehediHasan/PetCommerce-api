@@ -939,7 +939,7 @@ describe('expiry sweep (the safety net when a delayed job is lost)', () => {
     await b.post(`/me/orders/${cancelled.orderNumber}/cancel`).expect(200);
     const before = await prisma.order.findUniqueOrThrow({
       where: { id: cancelled.id },
-      include: { statusEvents: true },
+      include: { statusEvents: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
     });
     expect(await stockOf(v.id)).toBe(18);
 
@@ -947,7 +947,7 @@ describe('expiry sweep (the safety net when a delayed job is lost)', () => {
     await app.get(PaymentExpiryService).sweep();
     const rows = await prisma.order.findMany({
       where: { id: { in: [overdue.id, paid.id, cancelled.id] } },
-      include: { statusEvents: true },
+      include: { statusEvents: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
     });
     const byId = new Map(rows.map((r) => [r.id, r]));
     expect(byId.get(overdue.id)).toMatchObject({

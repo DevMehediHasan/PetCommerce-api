@@ -94,7 +94,10 @@ const returnFrom = (sessionId: string, extra = '') =>
   server().get(api(`/payments/return/mock?session=${encodeURIComponent(sessionId)}${extra}`));
 
 const orderRow = (id: string) =>
-  prisma.order.findUniqueOrThrow({ where: { id }, include: { statusEvents: true } });
+  prisma.order.findUniqueOrThrow({
+    where: { id },
+    include: { statusEvents: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
+  });
 const paymentRow = (sessionId: string) =>
   prisma.payment.findUniqueOrThrow({ where: { sessionId } });
 
