@@ -480,6 +480,9 @@ async function seedOrders(tx: Prisma.TransactionClient) {
         cancelledReason: order.status === 'cancelled' ? 'Cancelled by the customer (demo)' : null,
         cancelledAt: order.status === 'cancelled' ? new Date(lastAt) : null,
         deliveredAt: at('delivered') ? new Date(at('delivered')!) : null,
+        ...(order.status === 'returned'
+          ? { returnReason: 'customer_return', returnedAt: new Date(lastAt) }
+          : {}),
         createdAt: new Date(order.createdAt),
         updatedAt: new Date(order.updatedAt),
         items: {

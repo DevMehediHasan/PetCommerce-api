@@ -25,8 +25,10 @@ import type { Prisma } from '../../generated/prisma/client.js';
  * create / edit / delete lock ALL the product's variants (id ASC, lockVariants) before the
  * product row (version bump). Order create re-checks the product is live after its variant lock,
  * so an archive / unpublish either commits first (→ CART_CHANGED) or waits for the order.
- * Product edits that touch no variants lock only the product row (6). Refund processing (B5b)
- * must follow 2 → 3.
+ * Product edits that touch no variants lock only the product row (6). Staff order actions
+ * (B5b-1a: status, cancel, delivery failed, return) take 2 → 3 (the paid session, for a refund
+ * row) → 4 (restock) → 5 (coupon release) → 6 (sold_count, stock columns). Refund processing
+ * (B5b-1b) must follow 2 → 3.
  *
  * Rows 2–3 are locked FOR NO KEY UPDATE, never FOR UPDATE: inserts that reference them
  * (payment_events written outside these transactions, status events, movements) take FOR KEY

@@ -861,6 +861,15 @@ model Order {
   cancelledReason  String?       @map("cancelled_reason")
   cancelledAt      DateTime?     @map("cancelled_at") @db.Timestamptz(3)
   deliveredAt      DateTime?     @map("delivered_at") @db.Timestamptz(3)
+  /// Whole order came back: delivery_failed (shipped → returned) or customer_return
+  /// (delivered → returned). CHECK in migration.
+  returnReason     String?       @map("return_reason")
+  returnedAt       DateTime?     @map("returned_at") @db.Timestamptz(3)
+  /// Shipped with the shop's own delivery person (tracking number optional).
+  ownDelivery      Boolean       @default(false) @map("own_delivery")
+  /// Optimistic lock for staff edits. A trigger (migration 20261229090000) bumps it on EVERY
+  /// update of the row, whatever the path (admin, customer cancel, expiry, settle, revive).
+  version          Int           @default(1)
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -875,6 +884,7 @@ model Order {
   refunds            Refund[]
   inventoryMovements InventoryMovement[]
   idempotencyKeys    IdempotencyKey[]
+  returnItems        OrderReturnItem[]
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([phone, createdAt(sort: Desc)])
@@ -891,29 +901,50 @@ model Order {
 
 /// Snapshot of the purchased variant at order time.
 model OrderItem {
-  id          String         @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  orderId     String         @map("order_id") @db.Uuid
-  productId   String         @map("product_id") @db.Uuid
-  variantId   String         @map("variant_id") @db.Uuid
-  productSlug String         @map("product_slug")
+  id          String           @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orderId     String           @map("order_id") @db.Uuid
+  productId   String           @map("product_id") @db.Uuid
+  variantId   String           @map("variant_id") @db.Uuid
+  productSlug String           @map("product_slug")
   name        String
-  variantName String         @map("variant_name")
+  variantName String           @map("variant_name")
   sku         String
   /// ImageAsset
   image       Json?
-  unitPrice   Int            @map("unit_price")
+  unitPrice   Int              @map("unit_price")
   quantity    Int
-  lineTotal   Int            @map("line_total")
-  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  order       Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product     Product        @relation(fields: [productId], references: [id])
-  variant     ProductVariant @relation(fields: [variantId], references: [id])
+  lineTotal   Int              @map("line_total")
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  order       Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product          @relation(fields: [productId], references: [id])
+  variant     ProductVariant   @relation(fields: [variantId], references: [id])
   review      Review?
+  returnItem  OrderReturnItem?
 
   @@index([orderId])
   @@index([productId])
   @@index([variantId])
   @@map("order_items")
+}
+
+/// What happened to each line of a returned order (whole-order returns only). "restock" lines
+/// have an inventory_movements row (return_restock); "damaged" ones do not (stock unchanged,
+/// and the ledger CHECK delta <> 0 forbids an empty row).
+model OrderReturnItem {
+  id          String     @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  orderId     String     @map("order_id") @db.Uuid
+  orderItemId String     @unique @map("order_item_id") @db.Uuid
+  quantity    Int
+  /// restock | damaged (CHECK in migration).
+  disposition String
+  adminUserId String?    @map("admin_user_id") @db.Uuid
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  order       Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItem   OrderItem  @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  adminUser   AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@map("order_return_items")
 }
 
 model OrderStatusEvent {
@@ -1324,6 +1355,7 @@ model AdminUser {
   auditLogs          AuditLog[]
   inventoryMovements InventoryMovement[]
   orderStatusEvents  OrderStatusEvent[]
+  orderReturnItems   OrderReturnItem[]
   refunds            Refund[]
   moderatedReviews   Review[]
   settings           Setting[]

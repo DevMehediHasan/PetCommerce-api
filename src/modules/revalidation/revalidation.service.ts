@@ -164,7 +164,9 @@ export class RevalidationService implements OnModuleInit {
     return this.prisma.$queryRaw<ClaimedRow[]>`
       WITH due AS (
         SELECT id FROM revalidation_outbox
-        WHERE dead_at IS NULL AND next_attempt_at <= ${now}
+        -- A row never tried (attempts 0) is always due: its next_attempt_at is the database's
+        -- now() at insert, which need not agree with this process's clock.
+        WHERE dead_at IS NULL AND (attempts = 0 OR next_attempt_at <= ${now})
           AND (claimed_until IS NULL OR claimed_until <= ${now})
         ORDER BY id
         LIMIT ${REVALIDATION_RULES.claimLimit}

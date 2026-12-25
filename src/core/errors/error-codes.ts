@@ -101,6 +101,12 @@ export const ErrorCode = {
   LAST_VARIANT: 'LAST_VARIANT',
   INSUFFICIENT_STOCK: 'INSUFFICIENT_STOCK',
   STOCK_CHANGED: 'STOCK_CHANGED',
+
+  // Admin orders (backend-defined)
+  INVALID_ORDER_TRANSITION: 'INVALID_ORDER_TRANSITION',
+  ORDER_NOT_PAID: 'ORDER_NOT_PAID',
+  RETURN_WINDOW_PASSED: 'RETURN_WINDOW_PASSED',
+  REFUND_EXCEEDS_PAID: 'REFUND_EXCEEDS_PAID',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

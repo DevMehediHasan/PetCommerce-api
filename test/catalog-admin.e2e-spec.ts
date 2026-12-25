@@ -320,6 +320,17 @@ describe('revalidation outbox', () => {
     });
   });
 
+  it('a new row is due at once even when the database clock is ahead of the app clock', async () => {
+    await prisma.$transaction((tx) => enqueueRevalidation(tx, ['product:skew']));
+    // The DB stamped it 1 h "later" than this process thinks it is.
+    await prisma.revalidationOutbox.updateMany({
+      data: { nextAttemptAt: new Date(nowMs + HOUR) },
+    });
+    expect(await revalidation.dispatch()).toMatchObject({ sent: 1, failed: 0 });
+    expect(calls.map((c) => c.tags)).toEqual([['product:skew']]);
+    expect(await outbox()).toEqual([]);
+  });
+
   it('401 / 404 (wrong or missing secret): not retried, kept as dead, logged without the secret', async () => {
     const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     for (const status of [401, 404]) {

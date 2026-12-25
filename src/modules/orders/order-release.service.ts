@@ -13,11 +13,13 @@ import { assertTransition } from './order-state.js';
 type Tx = Prisma.TransactionClient;
 
 export interface ReleaseOptions {
-  /** cancelled_reason (staff only). */
-  reason: 'cancelled_by_customer' | 'payment_expired';
+  /** cancelled_reason (staff only). Staff cancels: `admin:<reason>` (never revived). */
+  reason: 'cancelled_by_customer' | 'payment_expired' | `admin:${string}`;
   /** Status history note shown to the customer. */
   note: string;
-  actor: 'customer' | 'system';
+  actor: 'customer' | 'system' | 'admin';
+  /** The admin who cancelled (actor admin). */
+  adminUserId?: string;
   inventoryReason: Extract<InventoryReason, 'order_cancelled' | 'payment_expired'>;
   /** What happens to open gateway sessions. */
   sessionStatus: 'cancelled' | 'expired';
@@ -101,6 +103,7 @@ export class OrderReleaseService {
         status: 'cancelled',
         note: options.note,
         actorType: options.actor,
+        adminUserId: options.adminUserId ?? null,
         createdAt: now,
       },
     });
