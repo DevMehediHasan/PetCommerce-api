@@ -710,18 +710,18 @@ describe('payment review', () => {
       where: { sessionId: body.payment!.id },
     });
     expect(payment.reviewReason).toBe('txn_conflict');
-    return { order: body.order, payment };
+    return { order: body.order, payment, first };
   }
 
-  it('txn conflict: refund_captured once (pending review_refund); apply_to_order refused; handler 403', async () => {
+  it("txn conflict: dismiss only; refund and apply refused; no refund ever reaches the other order's payment", async () => {
     const { b } = await admin('manager');
-    const { order, payment } = await txnConflict();
+    const { order, payment, first } = await txnConflict();
     const listed = await b.get('/admin/payments/reviews?resolved=false').expect(200);
     expect(
       (listed.body as { items: Array<{ id: string; actions: string[] }> }).items.find(
         (p) => p.id === payment.id,
       )?.actions,
-    ).toEqual(['refund_captured', 'dismiss']);
+    ).toEqual(['dismiss']);
     const flagged = await b.get('/admin/orders?needsReview=true&pageSize=100').expect(200);
     expect((flagged.body as { items: Array<{ id: string }> }).items.map((o) => o.id)).toContain(
       order.id,
@@ -733,30 +733,26 @@ describe('payment review', () => {
       note: 'Looks fine',
     });
     expect(errorOf(denied)).toEqual({ status: 403, code: 'FORBIDDEN' });
-    const apply = await b.post(`/admin/payments/${payment.id}/review/resolve`, {
-      action: 'apply_to_order',
-      note: 'Try to apply',
-    });
-    expect(errorOf(apply)).toEqual({ status: 422, code: 'REVIEW_ACTION_NOT_ALLOWED' });
+    for (const action of ['refund_captured', 'apply_to_order']) {
+      const res = await b.post(`/admin/payments/${payment.id}/review/resolve`, {
+        action,
+        note: 'Try it',
+      });
+      expect(errorOf(res), action).toEqual({ status: 422, code: 'REVIEW_ACTION_NOT_ALLOWED' });
+      expect((res.body as { details: { allowed: string[] } }).details.allowed).toEqual(['dismiss']);
+    }
     const noNote = await b.post(`/admin/payments/${payment.id}/review/resolve`, {
-      action: 'refund_captured',
+      action: 'dismiss',
     });
     expect(errorOf(noNote)).toEqual({ status: 422, code: 'VALIDATION_FAILED' });
 
     const ok = await b
       .post(`/admin/payments/${payment.id}/review/resolve`, {
-        action: 'refund_captured',
-        note: 'Same txn id as another order; refund',
+        action: 'dismiss',
+        note: 'Same txn id as order of another customer; checked at the gateway',
       })
       .expect(200);
-    expect(ok.body).toMatchObject({ resolution: 'refund_captured', actions: [] });
-    const [refund] = await refundsOf(order.id);
-    expect(refund).toMatchObject({
-      paymentId: payment.id,
-      amount: payment.capturedAmount,
-      reason: 'review_refund',
-      status: 'pending',
-    });
+    expect(ok.body).toMatchObject({ resolution: 'dismissed', actions: [] });
     const twice = await b.post(`/admin/payments/${payment.id}/review/resolve`, {
       action: 'dismiss',
       note: 'Again',
@@ -766,7 +762,42 @@ describe('payment review', () => {
     expect((after.body as { items: Array<{ id: string }> }).items.map((o) => o.id)).not.toContain(
       order.id,
     );
-    // Processing the review refund never makes the order "refunded" (separate money).
+    // Neither the reviewed payment nor the other order's payment got a refund.
+    const firstPayment = await prisma.payment.findUniqueOrThrow({
+      where: { sessionId: first.sessionId },
+    });
+    expect(
+      await prisma.refund.count({ where: { paymentId: { in: [payment.id, firstPayment.id] } } }),
+    ).toBe(0);
+    expect(await refundsOf(first.order.id)).toEqual([]);
+    expect(await refundsOf(order.id)).toEqual([]);
+    expect((await orderRow(first.order.id)).paymentStatus).toBe('paid');
+  });
+
+  it('currency mismatch: refund_captured → review_refund of the captured amount; never makes the order refunded', async () => {
+    const { b } = await admin('manager');
+    const guest = await browser(app);
+    const res = await place(guest, {
+      items: [{ variantId: (await anyVariant()).id, quantity: 1 }],
+      shippingAddress: address(newPhone()),
+      paymentMethod: 'card',
+    }).expect(201);
+    const { order, payment: session } = res.body as CreateOrderResponse;
+    await pay(session!.id, { currency: 'USD' });
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { sessionId: session!.id } });
+    await b
+      .post(`/admin/payments/${payment.id}/review/resolve`, {
+        action: 'refund_captured',
+        note: 'Paid in USD; refund',
+      })
+      .expect(200);
+    const [refund] = await refundsOf(order.id);
+    expect(refund).toMatchObject({
+      paymentId: payment.id,
+      amount: payment.capturedAmount,
+      reason: 'review_refund',
+      status: 'pending',
+    });
     await processOk(b, refund!.id, { mode: 'gateway' });
     expect((await orderRow(order.id)).paymentStatus).not.toBe('refunded');
   });

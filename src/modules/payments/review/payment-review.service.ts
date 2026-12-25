@@ -26,13 +26,27 @@ export const resolveReviewSchema = z.strictObject({
   note: z.string().trim().min(3).max(1000),
 });
 
-/** Which actions a review reason allows (apply_to_order: see allowedActions). */
+/**
+ * Which actions a review reason allows.
+ *   session_mismatch  — all three
+ *   currency_mismatch — refund or dismiss (never applied: another currency)
+ *   txn_conflict      — dismiss only: the gateway transaction belongs to ANOTHER payment, so
+ *                       its money is that payment's; refunding here could send it back twice.
+ *                       Staff settle it at the gateway and record it with a note.
+ */
 export function allowedActions(reason: string | null): ReviewAction[] {
   if (!reason) return [];
-  return reason === 'session_mismatch'
-    ? ['refund_captured', 'apply_to_order', 'dismiss']
-    : ['refund_captured', 'dismiss'];
+  if (reason === 'session_mismatch') return ['refund_captured', 'apply_to_order', 'dismiss'];
+  if (reason === 'currency_mismatch') return ['refund_captured', 'dismiss'];
+  return ['dismiss'];
 }
+
+const NOT_ALLOWED_MESSAGE: Record<string, string> = {
+  currency_mismatch:
+    'A payment in another currency can never be applied to the order. Refund it instead.',
+  txn_conflict:
+    "This payment's gateway transaction belongs to another payment, so it can be neither applied nor refunded here. Check it at the gateway and dismiss it with a note.",
+};
 
 const alreadyResolved = () =>
   new AppException(
@@ -81,7 +95,8 @@ const RESOLUTION: Record<ReviewAction, string> = {
  * Payments the settlement could not accept automatically (txn conflict, currency or session
  * mismatch: payments.review_reason). Staff resolve each once (note + re-auth + audit):
  *   refund_captured — pending refund of the captured amount (reason review_refund; separate
- *                     money, its ceiling is the payment's captured amount)
+ *                     money, its ceiling is the payment's captured amount). Never for
+ *                     txn_conflict (the money is another payment's).
  *   apply_to_order  — session mismatch only: re-verified at the gateway, amount and currency
  *                     must equal the order's; then the normal settle path (order paid / revive /
  *                     duplicate or late payment refund)
@@ -135,9 +150,8 @@ export class PaymentReviewService {
     if (payment.reviewResolution) throw alreadyResolved();
     if (!allowedActions(payment.reviewReason).includes(input.action)) {
       throw notAllowed(
-        payment.reviewReason === 'currency_mismatch'
-          ? 'A payment in another currency can never be applied to the order. Refund it instead.'
-          : 'This payment cannot be applied to the order (its transaction belongs to another payment). Refund it instead.',
+        NOT_ALLOWED_MESSAGE[payment.reviewReason] ??
+          'This action is not possible for this payment.',
         { reviewReason: payment.reviewReason, allowed: allowedActions(payment.reviewReason) },
       );
     }
@@ -226,7 +240,7 @@ export class PaymentReviewService {
       async (tx, applied: SettleResult) => {
         if (applied.kind === 'review') {
           throw notAllowed(
-            'The gateway transaction of this payment belongs to another payment. Refund it instead.',
+            'The gateway transaction of this payment belongs to another payment. Check it at the gateway and dismiss it with a note.',
             { reviewReason: applied.reason },
           );
         }
