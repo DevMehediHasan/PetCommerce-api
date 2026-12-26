@@ -3,7 +3,8 @@
  * the permission guard. One role per admin user.
  */
 export const PERMISSIONS = {
-  'dashboard.read': 'View dashboard statistics',
+  'dashboard.read': 'View dashboard counts and the action queue',
+  'dashboard.revenue': 'View revenue, refunds and other money figures on the dashboard',
   'products.read': 'View products, variants and stock',
   'products.write': 'Create, edit and archive products, variants and images',
   'products.pricing': 'Set prices, compare-at prices and initial stock (variant create)',

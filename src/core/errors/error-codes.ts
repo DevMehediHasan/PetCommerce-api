@@ -123,6 +123,10 @@ export const ErrorCode = {
   COUPON_IN_USE: 'COUPON_IN_USE',
   REVIEW_NOT_FOUND: 'REVIEW_NOT_FOUND',
   CONTACT_MESSAGE_NOT_FOUND: 'CONTACT_MESSAGE_NOT_FOUND',
+  /** B5b-3: two live flash sales would run at the same moment. */
+  FLASH_SALE_OVERLAP: 'FLASH_SALE_OVERLAP',
+  /** B5b-3: a blog category still has posts. */
+  BLOG_CATEGORY_IN_USE: 'BLOG_CATEGORY_IN_USE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

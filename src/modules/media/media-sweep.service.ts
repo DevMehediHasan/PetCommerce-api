@@ -24,10 +24,12 @@ const SWEPT_PURPOSES = ['product', 'category', 'brand', 'banner', 'blog', 'page'
 
 /**
  * True when any row anywhere still shows the image (note a): catalog rows, gallery, variant
- * images, ORDER ITEM SNAPSHOTS (old orders keep their image forever), banners, blog (cover,
- * avatar, inline HTML) and pages. A new place that stores image URLs must be added here.
+ * images, ORDER ITEM SNAPSHOTS (old orders keep their image forever), banners (desktop and
+ * mobile), blog (cover, avatar, inline HTML) and pages, customer images and review images.
+ * Soft-deleted rows count too. A new place that stores image URLs must be added here: the unit
+ * test `media-sweep.spec.ts` fails for every ImageAsset or *_html column this list misses.
  */
-const referenced = Prisma.sql`(
+export const referenced = Prisma.sql`(
   EXISTS (SELECT 1 FROM product_images x WHERE x.media_id = m.id OR x.url = m.url)
   OR EXISTS (SELECT 1 FROM product_variants x WHERE x.image->>'url' = m.url)
   OR EXISTS (SELECT 1 FROM categories x WHERE x.image->>'url' = m.url)
@@ -41,6 +43,8 @@ const referenced = Prisma.sql`(
   OR EXISTS (SELECT 1 FROM pages x WHERE strpos(x.content_html, m.url) > 0)
   OR EXISTS (SELECT 1 FROM users x WHERE x.avatar->>'url' = m.url)
   OR EXISTS (SELECT 1 FROM pets x WHERE x.photo->>'url' = m.url)
+  OR EXISTS (SELECT 1 FROM reviews x
+             WHERE x.images @> jsonb_build_array(jsonb_build_object('url', m.url)))
 )`;
 
 /**

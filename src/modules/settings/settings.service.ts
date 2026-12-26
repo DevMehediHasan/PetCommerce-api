@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 
+import { ReadinessChecks } from '../../core/health/readiness-checks.js';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
 import {
   type Settings,
@@ -11,10 +12,48 @@ import {
 
 /** Reads the runtime settings rows. Other modules use this service, never the table. */
 @Injectable()
-export class SettingsService {
+export class SettingsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(SettingsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly readiness: ReadinessChecks,
+  ) {}
+
+  /**
+   * A bad or missing row makes every request that needs it fail with 500, so look at all of them
+   * at startup: log each problem and keep reporting it on /health/ready (checked live, so a fix
+   * through PUT /admin/settings/:key clears it). The app still starts.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    this.readiness.register('settings', () => this.problems());
+    const problems = await this.problems().catch((error: unknown) => [
+      `settings could not be read: ${(error as Error).message}`,
+    ]);
+    for (const problem of problems) {
+      this.logger.error(`Settings problem: ${problem}. Fix it with PUT /admin/settings/:key.`);
+    }
+  }
+
+  /** "key: path message" per invalid field, "key: missing" per missing row. */
+  async problems(): Promise<string[]> {
+    const keys = Object.keys(settingsSchemas) as SettingsKey[];
+    const rows = await this.prisma.setting.findMany({ where: { key: { in: keys } } });
+    const values = new Map(rows.map((row) => [row.key, row.value]));
+    const problems: string[] = [];
+    for (const key of keys) {
+      if (!values.has(key)) {
+        problems.push(`${key}: missing (run seed:base)`);
+        continue;
+      }
+      const parsed = settingsSchemas[key].safeParse(values.get(key));
+      if (parsed.success) continue;
+      for (const issue of parsed.error.issues.slice(0, 5)) {
+        problems.push(`${key}: ${issue.path.join('.') || '(value)'} ${issue.message}`);
+      }
+    }
+    return problems;
+  }
 
   async get<K extends SettingsKey>(key: K): Promise<Settings[K]> {
     const row = await this.prisma.setting.findUnique({ where: { key } });

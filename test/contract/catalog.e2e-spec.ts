@@ -24,6 +24,7 @@ import {
   products,
 } from './reference/mocks.js';
 import * as schema from './schemas.js';
+import { sanitizeContentHtml } from '../../src/modules/content/admin/html-sanitizer.js';
 
 /**
  * Contract test: the real API against the frontend's own mock backend (reference copies of
@@ -454,9 +455,13 @@ describe('content (exact)', () => {
     }
     expect(await get('/blog/posts')).toEqual(json(refBlog.listBlogPosts({})));
     for (const post of blogPosts) {
-      expect(parse(schema.blogPost, await get(`/blog/posts/${post.slug}`))).toEqual(
-        json(refBlog.getBlogPost(post.slug)),
-      );
+      // One deliberate difference: the backend stores article HTML sanitized (the mock serves
+      // its sanitizer-test post raw and leaves it to the frontend's render-time sanitizer).
+      const ref = json(refBlog.getBlogPost(post.slug)) as { contentHtml: string };
+      expect(parse(schema.blogPost, await get(`/blog/posts/${post.slug}`))).toEqual({
+        ...ref,
+        contentHtml: sanitizeContentHtml(ref.contentHtml, null).html,
+      });
       for (const limit of [1, 3, 12]) {
         expect(
           parse(

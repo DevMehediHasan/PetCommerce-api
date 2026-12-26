@@ -20,6 +20,7 @@ import { CartModule } from './modules/cart/cart.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { ContentModule } from './modules/content/content.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
+import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { LocationsModule } from './modules/locations/locations.module.js';
 import { MediaModule } from './modules/media/media.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
@@ -71,6 +72,7 @@ export class AppModule {
         OrdersModule,
         PaymentsModule.forRoot(env),
         AdminModule,
+        DashboardModule,
       ],
     };
   }

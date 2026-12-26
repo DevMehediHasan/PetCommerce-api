@@ -904,6 +904,7 @@ describe('expiry sweep (the safety net when a delayed job is lost)', () => {
       checks: { database: 'up', redis: 'up' },
       jobs: {},
       revalidation: { pending: 0, retrying: 0, dead: 0 },
+      problems: { settings: [] },
     });
     nowMs = START + 5 * 60_000;
     await app.get(PaymentExpiryService).sweep();

@@ -15,8 +15,8 @@ import {
 import { readSingleFile } from './multipart.js';
 
 const uploadQuery = z.object({
-  purpose: z.enum(['product', 'category', 'brand'], {
-    error: 'purpose must be product, category or brand',
+  purpose: z.enum(['product', 'category', 'brand', 'banner', 'blog', 'page'], {
+    error: 'purpose must be product, category, brand, banner, blog or page',
   }),
 });
 
@@ -30,7 +30,8 @@ export class AdminMediaController {
   ) {}
 
   /**
-   * multipart/form-data, field "file", ?purpose=product|category|brand: JPG/PNG/WebP up to
+   * multipart/form-data, field "file", ?purpose=product|category|brand|banner|blog|page
+   * (blog/page: covers, avatars and images inside the article body): JPG/PNG/WebP up to
    * 10 MB → 201. Re-encoded to WebP (max 2000 px, metadata stripped). Unused uploads are
    * deleted after 24 h; attach one by sending its id ({ mediaId, alt }) in the entity's form.
    */

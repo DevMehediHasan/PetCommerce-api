@@ -894,6 +894,8 @@ model Order {
   @@index([phone, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
+  /// Dashboard: sales by delivery day.
+  @@index([deliveredAt], map: "orders_delivered_at_idx", where: raw("(delivered_at IS NOT NULL)"))
   /// Hoarding guard: unpaid pending online orders per phone / per user (a failed attempt still
   /// holds its stock until the order expires, so "failed" counts too).
   @@index([phone], map: "orders_unpaid_online_phone_idx", where: raw("(status = 'pending'::order_status) AND (payment_method <> 'cod'::payment_method) AND (payment_status = ANY (ARRAY['unpaid'::payment_status, 'pending'::payment_status, 'failed'::payment_status]))"))
@@ -1052,6 +1054,8 @@ model Payment {
   @@index([orderId])
   /// Reconciliation: sessions without a final gateway answer.
   @@index([createdAt], map: "payments_non_final_idx", where: raw("(gateway_final_at IS NULL)"))
+  /// Dashboard action queue: payments waiting for staff review.
+  @@index([createdAt], map: "payments_open_review_idx", where: raw("((review_reason IS NOT NULL) AND (review_resolved_at IS NULL))"))
   @@map("payments")
 }
 
@@ -1121,6 +1125,8 @@ model Refund {
   @@index([paymentId])
   @@index([processingStartedAt], map: "refunds_processing_idx", where: raw("(status = 'processing'::refund_status)"))
   @@index([status, createdAt])
+  /// Dashboard: refunds by the day they were paid out.
+  @@index([processedAt], map: "refunds_processed_at_idx", where: raw("(status = 'processed'::refund_status)"))
   @@map("refunds")
 }
 
@@ -1181,6 +1187,9 @@ model Banner {
   isActive    Boolean         @default(true) @map("is_active")
   createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime?       @map("deleted_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version     Int             @default(1)
 
   @@index([placement, position])
   @@map("banners")
@@ -1194,6 +1203,9 @@ model FlashSale {
   isActive  Boolean            @default(true) @map("is_active")
   createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime?          @map("deleted_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version   Int                @default(1)
   products  FlashSaleProduct[]
 
   @@index([startsAt, endsAt])
@@ -1220,6 +1232,9 @@ model BlogCategory {
   position    Int        @default(0)
   createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime?  @map("deleted_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version     Int        @default(1)
   posts       BlogPost[]
 
   @@map("blog_categories")
@@ -1248,6 +1263,8 @@ model BlogPost {
   createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt      DateTime?         @map("deleted_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version        Int               @default(1)
   category       BlogCategory      @relation(fields: [categoryId], references: [id])
   products       BlogPostProduct[]
 
@@ -1280,20 +1297,26 @@ model Page {
   seoDescription String?       @map("seo_description")
   createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt      DateTime?     @map("deleted_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version        Int           @default(1)
 
   @@map("pages")
 }
 
 model Faq {
-  id        String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  id        String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
   /// Section heading, e.g. "Orders", "Delivery".
   group     String
   question  String
   answer    String
-  position  Int      @default(0)
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  position  Int       @default(0)
+  isActive  Boolean   @default(true) @map("is_active")
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+  /// Bumped by a trigger on every update.
+  version   Int       @default(1)
 
   @@index([group, position])
   @@map("faqs")
@@ -1489,4 +1512,15 @@ model AuditLog {
   @@index([adminUserId, createdAt])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+/// Position of a scheduled job that must see every moment exactly once (content-schedule:
+/// banner/flash sale start and end). The run locks the row, handles (position, now] and moves it
+/// forward in the same transaction, so a second worker waits and then finds nothing left.
+model JobCursor {
+  name      String   @id
+  position  DateTime @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("job_cursors")
 }

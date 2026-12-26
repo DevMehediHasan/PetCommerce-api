@@ -27,6 +27,7 @@ import { products, reviews } from './data/mocks/products.js';
 import { mockId } from './data/mocks/utils.js';
 import { siteConfig } from './data/site.js';
 import type { AttributeValue, Category } from '../../src/contract/types/index.js';
+import { sanitizeContentHtml } from '../../src/modules/content/admin/html-sanitizer.js';
 import { blocksToHtml } from './lib/content-html.js';
 import { createSeedClient, databaseUrl, runSeed } from './lib/client.js';
 import { assertLocalDatabase, assertNotProduction } from './lib/guard.js';
@@ -359,7 +360,8 @@ async function seedMarketing(tx: Prisma.TransactionClient) {
       authorName: p.author.name,
       authorTitle: p.author.title,
       authorAvatar: optionalJson(p.author.avatar),
-      contentHtml: p.contentHtml,
+      // Stored sanitized, like an admin save (the mock includes a sanitizer test post).
+      contentHtml: sanitizeContentHtml(p.contentHtml, null).html,
       tags: p.tags,
       readingMinutes: p.readingMinutes,
       status: 'published' as const,

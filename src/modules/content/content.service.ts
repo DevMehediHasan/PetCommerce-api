@@ -68,6 +68,7 @@ export class ContentService {
       where: {
         placement,
         isActive: true,
+        deletedAt: null,
         AND: [
           { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
           { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
@@ -95,7 +96,7 @@ export class ContentService {
   async activeFlashSale(): Promise<FlashSaleDetail | null> {
     const now = this.clock.now();
     const sale = await this.prisma.flashSale.findFirst({
-      where: { isActive: true, startsAt: { lte: now }, endsAt: { gt: now } },
+      where: { isActive: true, deletedAt: null, startsAt: { lte: now }, endsAt: { gt: now } },
       orderBy: [{ startsAt: 'desc' }, { id: 'asc' }],
       include: { products: { orderBy: [{ position: 'asc' }, { productId: 'asc' }] } },
     });
@@ -126,6 +127,7 @@ export class ContentService {
 
   async blogCategories(): Promise<BlogCategory[]> {
     const rows = await this.prisma.blogCategory.findMany({
+      where: { deletedAt: null },
       orderBy: [{ position: 'asc' }, { slug: 'asc' }],
     });
     return rows.map((c) => ({ id: c.id, slug: c.slug, name: c.name, description: c.description }));
@@ -220,6 +222,7 @@ export class ContentService {
       where: {
         slug,
         status: 'published',
+        deletedAt: null,
         OR: [{ publishedAt: null }, { publishedAt: { lte: this.clock.now() } }],
       },
     });
@@ -235,7 +238,7 @@ export class ContentService {
 
   async faqs(): Promise<FaqGroup[]> {
     const rows = await this.prisma.faq.findMany({
-      where: { isActive: true },
+      where: { isActive: true, deletedAt: null },
       orderBy: [{ position: 'asc' }, { id: 'asc' }],
     });
     const groups = new Map<string, FaqGroup>();

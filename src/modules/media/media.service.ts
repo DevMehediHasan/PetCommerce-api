@@ -36,10 +36,20 @@ export const CATALOG_IMAGE = {
   quality: 82,
   maxInputPixels: 40_000_000,
   /** Smallest accepted width and height per purpose (product zoom needs real pixels). */
-  minEdge: { product: 600, category: 300, brand: 100 },
+  minEdge: { product: 600, category: 300, brand: 100, banner: 600, blog: 300, page: 100 },
 } as const;
 
 export type CatalogImagePurpose = keyof typeof CATALOG_IMAGE.minEdge;
+
+/** Purposes of admin uploads (the public images staff manage). */
+const ADMIN_PURPOSES: CatalogImagePurpose[] = [
+  'product',
+  'category',
+  'brand',
+  'banner',
+  'blog',
+  'page',
+];
 
 /** Admin uploads per admin per hour. */
 export const ADMIN_UPLOAD_LIMIT = {
@@ -137,7 +147,7 @@ export class MediaService {
     return { url: media.url, alt: '', width: media.width, height: media.height };
   }
 
-  /** POST /admin/media: a catalog image (product/category/brand) → 201 AdminMediaView. */
+  /** POST /admin/media: an admin image (catalog or content) → 201 AdminMediaView. */
   async uploadCatalogImage(
     adminId: string,
     purpose: CatalogImagePurpose,
@@ -179,6 +189,33 @@ export class MediaService {
       height: row.height,
       mediaId: input.mediaId,
     };
+  }
+
+  /**
+   * Images an article body (blog post, page) uses, by URL, INSIDE the caller's transaction: same
+   * locking as attach(). Every URL must be an admin upload; returns the ones that are not.
+   */
+  async attachUrls(tx: Prisma.TransactionClient, urls: readonly string[]): Promise<string[]> {
+    if (!urls.length) return [];
+    const rows = await tx.$queryRaw<Array<{ url: string }>>`
+      UPDATE media SET detached_at = NULL
+      WHERE url = ANY(${[...urls]}::text[])
+        AND purpose::text = ANY(${ADMIN_PURPOSES}::text[])
+      RETURNING url`;
+    const found = new Set(rows.map((row) => row.url));
+    return urls.filter((url) => !found.has(url));
+  }
+
+  /**
+   * An article body stopped using these image URLs: start their 7-day grace period. The sweep
+   * still keeps any of them that another row uses by then.
+   */
+  async detachUrls(tx: Prisma.TransactionClient, urls: readonly string[]): Promise<void> {
+    if (!urls.length) return;
+    await tx.media.updateMany({
+      where: { url: { in: [...urls] }, detachedAt: null },
+      data: { detachedAt: this.clock.now() },
+    });
   }
 
   /**
